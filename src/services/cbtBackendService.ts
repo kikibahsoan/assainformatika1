@@ -313,7 +313,7 @@ function buildInitialStaffList(): PenggunaRecord[] {
       password_hash: staffPassHash,
       peran: 'GURU',
       ruang_tugas: 'ALL',
-      nama_lengkap: 'Kiky Bahsoan (Guru & Pengawas ASSA Informatika)',
+      nama_lengkap: 'Kiky Bahsoan (Guru & Pengawas ASAS Informatika)',
     },
     {
       username: 'guru1',
@@ -359,7 +359,7 @@ function buildInitialDatabase(): SpreadsheetDatabase {
 
   return {
     pengaturan: {
-      judul_ujian: 'ASSA Informatika Kelas X — SMKN 2 Gorontalo',
+      judul_ujian: 'ASAS (Asesmen Sumatif Akhir Semester) Informatika Kelas X — SMKN 2 Gorontalo',
       durasi_menit: 90,
       bobot_pg: 1,
       bobot_pgk: 2,
@@ -378,7 +378,7 @@ function buildInitialDatabase(): SpreadsheetDatabase {
     ruang: [
       {
         kode_ruang: 'KELAS-X',
-        nama_ruang: 'ASSA Informatika Kelas X',
+        nama_ruang: 'ASAS (Asesmen Sumatif Akhir Semester) Informatika Kelas X',
         token_ujian: 'INF26A',
         status_mulai: 'BERJALAN',
         jam_mulai: startIso,
@@ -645,6 +645,34 @@ export function loadDatabase(): SpreadsheetDatabase {
         if (!hasStaffGuru1) {
           parsed.pengguna = buildInitialStaffList();
           needsSave = true;
+        }
+
+        // Migrate cached ASSA title to ASAS (Asesmen Sumatif Akhir Semester) without altering student data
+        if (parsed.pengaturan?.judul_ujian?.startsWith('ASSA ')) {
+          parsed.pengaturan.judul_ujian = parsed.pengaturan.judul_ujian.replace(
+            /^ASSA\b/,
+            'ASAS (Asesmen Sumatif Akhir Semester)'
+          );
+          needsSave = true;
+        }
+        if (parsed.ruang?.[0]?.nama_ruang?.startsWith('ASSA ')) {
+          parsed.ruang[0].nama_ruang = parsed.ruang[0].nama_ruang.replace(
+            /^ASSA\b/,
+            'ASAS (Asesmen Sumatif Akhir Semester)'
+          );
+          needsSave = true;
+        }
+        if (parsed.pengguna) {
+          parsed.pengguna = parsed.pengguna.map((u) => {
+            if (u.nama_lengkap?.includes('ASSA Informatika')) {
+              needsSave = true;
+              return {
+                ...u,
+                nama_lengkap: u.nama_lengkap.replace('ASSA Informatika', 'ASAS Informatika'),
+              };
+            }
+            return u;
+          });
         }
 
         if (needsSave) {

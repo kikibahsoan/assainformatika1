@@ -439,12 +439,12 @@ export default function App() {
       {/* Top Bar */}
       <header className="max-w-4xl w-full mx-auto flex items-center justify-between gap-4 py-2">
         <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-slate-900 text-emerald-400 font-extrabold text-xs tracking-wider flex items-center justify-center shadow-sm">
-            ASSA
+          <div className="w-10 h-10 rounded-xl bg-slate-900 text-emerald-400 font-extrabold text-xs tracking-wider flex items-center justify-center shadow-sm shrink-0">
+            ASAS
           </div>
           <div>
-            <span className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 block leading-none">
-              ASSA Informatika
+            <span className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 block leading-tight">
+              ASAS (Asesmen Sumatif Akhir Semester) Informatika
             </span>
             <span className="text-xs text-slate-600 font-medium">SMKN 2 Gorontalo</span>
           </div>
@@ -471,8 +471,8 @@ export default function App() {
             <span className="text-xs font-bold text-emerald-800">
               Computer-Based Test · Kelas X
             </span>
-            <h1 className="text-2xl font-extrabold text-slate-900 mt-0.5">
-              ASSA Informatika
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 mt-0.5 leading-snug">
+              ASAS (Asesmen Sumatif Akhir Semester) Informatika
             </h1>
             <p className="text-xs text-slate-500 mt-1">
               SMKN 2 Gorontalo · 40 Soal · 90 Menit
@@ -686,7 +686,7 @@ export default function App() {
 
       {/* Minimal Bottom Footer */}
       <footer className="max-w-4xl w-full mx-auto text-center py-2 text-xs text-slate-600">
-        CBT ASSA Informatika Kelas X · SMKN 2 Gorontalo
+        CBT ASAS (Asesmen Sumatif Akhir Semester) Informatika Kelas X · SMKN 2 Gorontalo
       </footer>
     </div>
   );

@@ -424,7 +424,7 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `Rekap_Nilai_ASSA_Informatika_SMKN2_Gorontalo.csv`);
+    link.setAttribute('download', `Rekap_Nilai_ASAS_Informatika_SMKN2_Gorontalo.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -763,14 +763,14 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
           <div className="p-4 border-b border-slate-200 flex items-center justify-between lg:justify-start gap-3">
             <div className="flex items-center gap-3">
               <div className="w-10 h-9 rounded-lg bg-slate-900 text-emerald-400 font-extrabold text-xs tracking-wider flex items-center justify-center shrink-0">
-                ASSA
+                ASAS
               </div>
               <div>
                 <span className="text-sm font-bold text-slate-900 block leading-tight">
                   Panel {staff.peran === 'GURU' ? 'Guru & Admin' : 'Pengawas'}
                 </span>
-                <span className="text-[11px] text-slate-500 font-medium block">
-                  ASSA Informatika · SMKN 2
+                <span className="text-[11px] text-slate-500 font-medium block leading-snug">
+                  ASAS (Asesmen Sumatif Akhir Semester) · SMKN 2
                 </span>
               </div>
             </div>
@@ -1849,7 +1849,7 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
             {/* Item Analysis Table (Analisis Butir Soal 1-40) */}
             <div className="bg-white border border-slate-200 rounded-xl p-6">
               <h2 className="text-base font-bold text-slate-900 mb-1">
-                Analisis Butir Soal (40 Soal ASSA Informatika)
+                Analisis Butir Soal (40 Soal ASAS Informatika)
               </h2>
               <p className="text-xs text-slate-500 mb-4">
                 Menampilkan persentase siswa yang menjawab benar pada masing-masing nomor soal.

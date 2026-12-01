@@ -1057,7 +1057,7 @@ export const StudentExamView: React.FC<StudentExamViewProps> = ({
           {/* Zone 1: Exam Title & Student Identity */}
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-9 rounded-xl bg-slate-900 text-emerald-400 font-extrabold text-xs tracking-wider flex items-center justify-center shrink-0">
-              ASSA
+              ASAS
             </div>
             <div className="truncate">
               <div className="text-sm font-bold text-slate-900 truncate">

@@ -1,10 +1,10 @@
-// Complete Google Apps Script (Code.gs) template for ASSA Informatika SMKN 2 Gorontalo
+// Complete Google Apps Script (Code.gs) template for ASAS (Asesmen Sumatif Akhir Semester) Informatika SMKN 2 Gorontalo
 // Pre-configured with the user's deployed Web App URL:
 // https://script.google.com/macros/s/AKfycbxunHBXeoyU7VZu9rFheHWbMvaZP1SMmh0fg1fTD8m6BkvVqUcSR7ZLUMQYfFwQha7WPw/exec
 
 export const CODE_GS_CONTENT = `/**
  * ============================================================================
- * ASSA INFORMATIKA - SMKN 2 GORONTALO (BACKEND GOOGLE APPS SCRIPT / Code.gs)
+ * ASAS (Asesmen Sumatif Akhir Semester) INFORMATIKA - SMKN 2 GORONTALO (Code.gs)
  * ============================================================================
  * URL Web App Aktif:
  * https://script.google.com/macros/s/AKfycbxunHBXeoyU7VZu9rFheHWbMvaZP1SMmh0fg1fTD8m6BkvVqUcSR7ZLUMQYfFwQha7WPw/exec
@@ -34,7 +34,7 @@ function setupSpreadsheet() {
       name: "Pengaturan",
       headers: ["kunci_pengaturan", "nilai", "keterangan"],
       rows: [
-        ["judul_ujian", "ASSA Informatika Kelas X - SMKN 2 Gorontalo", "Judul utama ujian CBT"],
+        ["judul_ujian", "ASAS (Asesmen Sumatif Akhir Semester) Informatika Kelas X - SMKN 2 Gorontalo", "Judul utama ujian CBT"],
         ["durasi_menit", "90", "Durasi pengerjaan dalam menit"],
         ["bobot_pg", "1", "Bobot per soal Pilihan Ganda (No. 1-10)"],
         ["bobot_pgk", "2", "Bobot per soal PG Kompleks (No. 11-20)"],
@@ -75,7 +75,7 @@ function setupSpreadsheet() {
       name: "Ruang",
       headers: ["kode_ruang", "nama_ruang", "token_ujian", "status_mulai", "jam_mulai"],
       rows: [
-        ["KELAS-X", "ASSA Informatika Kelas X", "INF26A", "BERJALAN", new Date().toISOString()]
+        ["KELAS-X", "ASAS (Asesmen Sumatif Akhir Semester) Informatika Kelas X", "INF26A", "BERJALAN", new Date().toISOString()]
       ]
     },
     {
@@ -109,7 +109,7 @@ function setupSpreadsheet() {
       name: "Pengguna",
       headers: ["username", "password_hash", "peran", "ruang_tugas", "nama_lengkap"],
       rows: [
-        ["kikybahsoan", hashPassword("In123123123"), "GURU", "ALL", "Kiky Bahsoan (Guru & Pengawas ASSA Informatika)"],
+        ["kikybahsoan", hashPassword("In123123123"), "GURU", "ALL", "Kiky Bahsoan (Guru & Pengawas ASAS Informatika)"],
         ["guru1", hashPassword("In123123123"), "GURU", "ALL", "Guru Informatika 1 (Akun Percobaan)"],
         ["guru2", hashPassword("In123123123"), "GURU", "ALL", "Guru Informatika 2 (Akun Percobaan)"],
         ["guru3", hashPassword("In123123123"), "GURU", "ALL", "Guru Informatika 3 (Akun Percobaan)"],
@@ -133,7 +133,7 @@ function setupSpreadsheet() {
     sheet.setFrozenRows(1);
   });
 
-  return "Setup 9 Sheet ASSA Informatika SMKN 2 Gorontalo selesai!";
+  return "Setup 9 Sheet ASAS (Asesmen Sumatif Akhir Semester) Informatika SMKN 2 Gorontalo selesai!";
 }
 
 function getOrCreateSheet(ss, sheetName, defaultHeaders) {
@@ -154,7 +154,7 @@ function getOrCreateSheet(ss, sheetName, defaultHeaders) {
 
 function doGet(e) {
   return ContentService
-    .createTextOutput(JSON.stringify({ ok: true, service: "ASSA Informatika SMKN 2 Gorontalo CBT API", serverTime: new Date().toISOString() }))
+    .createTextOutput(JSON.stringify({ ok: true, service: "ASAS (Asesmen Sumatif Akhir Semester) Informatika SMKN 2 Gorontalo CBT API", serverTime: new Date().toISOString() }))
     .setMimeType(ContentService.MimeType.JSON);
 }
 
