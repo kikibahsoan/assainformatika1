@@ -69,6 +69,8 @@ type TabKey =
   | 'LOAD_TEST'
   | 'APPS_SCRIPT';
 
+type MonitorStatusFilter = 'ALL' | 'MENGERJAKAN' | 'SELESAI' | 'PELANGGARAN';
+
 export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
   staff,
   onLogout,
@@ -85,6 +87,7 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
     staff.peran === 'PENGAWAS' && staff.ruang_tugas !== 'ALL' ? staff.ruang_tugas : 'ALL'
   );
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<MonitorStatusFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [lastRefreshed, setLastRefreshed] = useState<string>(() =>
     new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -273,6 +276,48 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
       return a.nis.localeCompare(b.nis);
     });
   }, [db.siswa, db.sesi, db.jawaban, staff, selectedRoomFilter, selectedClassFilter, searchQuery]);
+
+  const { monitorStatusCounts, monitoredStudents } = useMemo(() => {
+    let mengerjakan = 0;
+    let selesai = 0;
+    let pelanggaran = 0;
+
+    const filtered: SiswaRecord[] = [];
+
+    visibleStudents.forEach((s) => {
+      const sesi = db.sesi[s.nis];
+      const hasLiveAns = Object.values(db.jawaban[s.nis] || {}).some(
+        (a) => a.jawaban && String(a.jawaban).trim() !== ''
+      );
+      const isMengerjakan = sesi?.status === 'MENGERJAKAN' || (!sesi && hasLiveAns);
+      const isSelesai = sesi?.status === 'SELESAI';
+      const isPelanggaran =
+        (sesi?.jumlah_pelanggaran || 0) > 0 || sesi?.status === 'TERKUNCI';
+
+      if (isMengerjakan) mengerjakan++;
+      if (isSelesai) selesai++;
+      if (isPelanggaran) pelanggaran++;
+
+      if (
+        statusFilter === 'ALL' ||
+        (statusFilter === 'MENGERJAKAN' && isMengerjakan) ||
+        (statusFilter === 'SELESAI' && isSelesai) ||
+        (statusFilter === 'PELANGGARAN' && isPelanggaran)
+      ) {
+        filtered.push(s);
+      }
+    });
+
+    return {
+      monitorStatusCounts: {
+        all: visibleStudents.length,
+        mengerjakan,
+        selesai,
+        pelanggaran,
+      },
+      monitoredStudents: filtered,
+    };
+  }, [visibleStudents, db.sesi, db.jawaban, statusFilter]);
 
   // ===================== SUPERVISOR CONTROL ACTIONS =====================
 
@@ -1283,7 +1328,7 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                     onChange={(e) => setSelectedClassFilter(e.target.value)}
                     className="px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-lg bg-white"
                   >
-                    <option value="ALL">Semua Kelas & Guru ({db.siswa.length} Peserta)</option>
+                    <option value="ALL">Tampilkan Semua Kelas ({db.siswa.length} Peserta)</option>
                     <option value="GURU-INFORMATIKA">GURU-INFORMATIKA (5 Guru Percobaan)</option>
                     {KELAS_10_LIST.map((kls) => (
                       <option key={kls} value={kls}>
@@ -1291,6 +1336,56 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                       </option>
                     ))}
                   </select>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setStatusFilter('ALL')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                        statusFilter === 'ALL'
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      Semua ({monitorStatusCounts.all})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStatusFilter('MENGERJAKAN')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                        statusFilter === 'MENGERJAKAN'
+                          ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
+                          : 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                      }`}
+                    >
+                      <Activity className="w-3.5 h-3.5" />
+                      Sedang Mengerjakan ({monitorStatusCounts.mengerjakan})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStatusFilter('SELESAI')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                        statusFilter === 'SELESAI'
+                          ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Selesai ({monitorStatusCounts.selesai})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStatusFilter('PELANGGARAN')}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                        statusFilter === 'PELANGGARAN'
+                          ? 'bg-red-700 text-white border-red-700 shadow-2xs'
+                          : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                      }`}
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      Pelanggaran ({monitorStatusCounts.pelanggaran})
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-600">
@@ -1340,7 +1435,14 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {visibleStudents.map((s) => {
+                      {monitoredStudents.length === 0 ? (
+                        <tr>
+                          <td colSpan={10} className="py-10 px-4 text-center text-slate-500 text-xs">
+                            Tidak ada peserta yang sesuai dengan filter status atau kelas yang dipilih.
+                          </td>
+                        </tr>
+                      ) : (
+                        monitoredStudents.map((s) => {
                         const meta = getStudentLiveMeta(s);
                         const sesi = db.sesi[s.nis];
                         const pct = Math.round((meta.progress / 40) * 100);
@@ -1482,12 +1584,13 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                             </td>
                           </tr>
                         );
-                      })}
+                        })
+                      )}
                     </tbody>
                   </table>
                 </div>
                 <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-xs text-slate-500">
-                  Menampilkan {visibleStudents.length} peserta (Siswa Kelas 10 & 5 Akun Percobaan Guru Informatika).
+                  Menampilkan {monitoredStudents.length} dari {visibleStudents.length} peserta (Siswa Kelas 10 &amp; 5 Akun Percobaan Guru Informatika).
                 </div>
               </div>
             </div>
