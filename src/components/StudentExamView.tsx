@@ -38,12 +38,14 @@ import { QuestionSvgDiagrams } from './QuestionSvgDiagrams';
 interface StudentExamViewProps {
   student: SiswaRecord;
   sessionToken: string;
+  startAtFirst?: boolean;
   onLogout: () => void;
 }
 
 export const StudentExamView: React.FC<StudentExamViewProps> = ({
   student,
   sessionToken,
+  startAtFirst = false,
   onLogout,
 }) => {
   const [dbState, setDbState] = useState(() => loadDatabase());
@@ -222,11 +224,23 @@ export const StudentExamView: React.FC<StudentExamViewProps> = ({
 
       const db = loadDatabase();
       const existingSesi = db.sesi[student.nis];
-      if (existingSesi && existingSesi.soal_terakhir > 0) {
+      const hasSavedAnswers = Object.values(answersRef.current).some(
+        (a) => a.jawaban && String(a.jawaban).trim() !== ''
+      );
+
+      if (startAtFirst || !hasSavedAnswers) {
+        setCurrentIdx(0);
+        if (existingSesi && shuffledForStudent[0]?.no) {
+          existingSesi.soal_terakhir = shuffledForStudent[0].no;
+          saveDatabase(db, true);
+        }
+      } else if (existingSesi && existingSesi.soal_terakhir > 0) {
         const targetIdx = shuffledForStudent.findIndex(
           (q) => q.no === existingSesi.soal_terakhir
         );
-        if (targetIdx !== -1) setCurrentIdx(targetIdx);
+        setCurrentIdx(targetIdx !== -1 ? targetIdx : 0);
+      } else {
+        setCurrentIdx(0);
       }
     };
 
@@ -234,7 +248,7 @@ export const StudentExamView: React.FC<StudentExamViewProps> = ({
     return () => {
       active = false;
     };
-  }, [roomStarted, student.nis]);
+  }, [roomStarted, student.nis, startAtFirst]);
 
   // 3. Batch Answer Sync Function with Exponential Backoff & Random Jitter
   const flushAnswerBatchToServer = useCallback(

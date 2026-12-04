@@ -36,6 +36,7 @@ export default function App() {
   const [activeStudent, setActiveStudent] = useState<{
     student: SiswaRecord;
     token: string;
+    startAtFirst?: boolean;
   } | null>(() => {
     try {
       const savedRaw = localStorage.getItem(ACTIVE_STUDENT_SESSION_KEY);
@@ -49,6 +50,7 @@ export default function App() {
         return {
           student: foundStudent,
           token: existingSesi.token_sesi || parsed.token,
+          startAtFirst: false,
         };
       }
     } catch {
@@ -258,7 +260,7 @@ export default function App() {
         sesi: freshDb.sesi[student.nis],
       });
 
-      setActiveStudent({ student, token: sessionToken });
+      setActiveStudent({ student, token: sessionToken, startAtFirst: true });
     } finally {
       setIsLoggingIn(false);
     }
@@ -367,7 +369,7 @@ export default function App() {
           sesi: freshDb.sesi[guruStudent.nis],
         });
 
-        setActiveStudent({ student: guruStudent, token: sessionToken });
+        setActiveStudent({ student: guruStudent, token: sessionToken, startAtFirst: true });
         return;
       }
 
@@ -405,6 +407,7 @@ export default function App() {
       <StudentExamView
         student={activeStudent.student}
         sessionToken={activeStudent.token}
+        startAtFirst={Boolean(activeStudent.startAtFirst)}
         onLogout={() => {
           try {
             localStorage.removeItem(ACTIVE_STUDENT_SESSION_KEY);
