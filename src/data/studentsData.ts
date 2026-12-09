@@ -1,6 +1,7 @@
 export interface RawStudentEntry {
   nama: string;
   kelas: string;
+  nis?: string;
 }
 
 export const KELAS_10_LIST = [
@@ -281,7 +282,7 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'Sindi Anggriani Hatibie', kelas: '10-DKV-2' },
   { nama: 'SYAFRIN ANTUNGO', kelas: '10-DKV-2' },
 
-  // ===================== 10-DKV-3 (25 Siswa) =====================
+  // ===================== 10-DKV-3 (27 Siswa) =====================
   { nama: 'Abdul Kadir Yusuf', kelas: '10-DKV-3' },
   { nama: 'ABDURRAHMAN KASMAN', kelas: '10-DKV-3' },
   { nama: 'Aira Mustapa', kelas: '10-DKV-3' },
@@ -305,8 +306,10 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'RAHMAT ABUBAKAR', kelas: '10-DKV-3' },
   { nama: 'RAUF A MUSA', kelas: '10-DKV-3' },
   { nama: 'RYU ZUI', kelas: '10-DKV-3' },
+  { nama: 'Sifa', kelas: '10-DKV-3', nis: '10333' },
   { nama: 'Sri Atika Matadula', kelas: '10-DKV-3' },
   { nama: 'Tri Rafiana Halid', kelas: '10-DKV-3' },
+  { nama: 'Wilda L Mandaili', kelas: '10-DKV-3', nis: '10334' },
 
   // ===================== 10-HOTEL-1 (29 Siswa) =====================
   { nama: 'Abdul Radjak Radji', kelas: '10-HOTEL-1' },
@@ -370,8 +373,9 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'SITI NUR FADDILAH USMAN', kelas: '10-HOTEL-2' },
   { nama: 'SUCI FAIRA RAMADANI MILE', kelas: '10-HOTEL-2' },
 
-  // ===================== 10-HOTEL-3 (29 Siswa) =====================
+  // ===================== 10-HOTEL-3 (31 Siswa) =====================
   { nama: 'AGRELIA SILVIYANI N. HASAN', kelas: '10-HOTEL-3' },
+  { nama: 'Amita', kelas: '10-HOTEL-3', nis: '10335' },
   { nama: 'Azzahra Aulia Kadir', kelas: '10-HOTEL-3' },
   { nama: 'Calvien Aprilio Kaunang', kelas: '10-HOTEL-3' },
   { nama: 'CANDRAIN MAULANA', kelas: '10-HOTEL-3' },
@@ -388,6 +392,7 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'NURHILDA ISMAIL', kelas: '10-HOTEL-3' },
   { nama: 'NURMEISYA HALUTI', kelas: '10-HOTEL-3' },
   { nama: 'PUTRA RENALDI MUHAMMAD', kelas: '10-HOTEL-3' },
+  { nama: 'Putri R.Daud', kelas: '10-HOTEL-3', nis: '10336' },
   { nama: 'PUTRI YUNIAR LAJA', kelas: '10-HOTEL-3' },
   { nama: 'Rachelia Salsabila Bumulo', kelas: '10-HOTEL-3' },
   { nama: 'Rafa Rahman', kelas: '10-HOTEL-3' },
