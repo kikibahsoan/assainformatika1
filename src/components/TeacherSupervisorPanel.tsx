@@ -6,6 +6,8 @@ import {
   BarChart3,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Code2,
   Copy,
@@ -100,10 +102,16 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
   const [inspectingStudentNis, setInspectingStudentNis] = useState<string | null>(null);
   const [sheetsMissingAlert, setSheetsMissingAlert] = useState<string | null>(null);
 
-  // Essay Grading State (starts with first student in sheet, no dummy pre-scored student)
-  const [selectedStudentForEssay, setSelectedStudentForEssay] = useState<string>(
-    () => loadDatabase().siswa[0]?.nis || '102601'
-  );
+  // Essay Grading State (per-class organized grading)
+  const [essayClassFilter, setEssayClassFilter] = useState<string>(KELAS_10_LIST[0]);
+  const [essayStatusFilter, setEssayStatusFilter] = useState<
+    'ALL' | 'ADA_JAWABAN' | 'BELUM_DINILAI' | 'SUDAH_DINILAI'
+  >('ALL');
+  const [essaySearchQuery, setEssaySearchQuery] = useState<string>('');
+  const [selectedStudentForEssay, setSelectedStudentForEssay] = useState<string>(() => {
+    const initial = loadDatabase().siswa.find((s) => s.kelas === KELAS_10_LIST[0]);
+    return initial?.nis || loadDatabase().siswa[0]?.nis || '10001';
+  });
   const [essayScoreInputs, setEssayScoreInputs] = useState<Record<number, number>>({});
   const [gasStatusText, setGasStatusText] = useState<string>(
     'Terhubung Otomatis ke Web App Google Apps Script'
@@ -214,6 +222,73 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
       clearInterval(cloudPullTicker);
     };
   }, []);
+
+  // Per-class summaries & filtered student list for Koreksi Uraian
+  const essayClassSummaries = useMemo(() => {
+    const realStudents = db.siswa.filter((s) => !s.nis.startsWith('SIM'));
+    const classOrder: string[] = [...KELAS_10_LIST, 'GURU-INFORMATIKA'];
+
+    return classOrder.map((kelas) => {
+      const members = realStudents.filter((s) => s.kelas === kelas);
+      let answered = 0;
+      let graded = 0;
+
+      members.forEach((s) => {
+        const ansMap = db.jawaban[s.nis] || {};
+        const hasEssayAns = [36, 37, 38, 39, 40].some(
+          (no) => String(ansMap[no]?.jawaban || '').trim() !== ''
+        );
+        const hasAnyAns = Object.values(ansMap).some(
+          (a) => String(a.jawaban || '').trim() !== ''
+        );
+        if (hasEssayAns || hasAnyAns) answered++;
+        if (db.nilai[s.nis]?.status_uraian === 'SUDAH') graded++;
+      });
+
+      return {
+        kelas,
+        total: members.length,
+        answered,
+        graded,
+      };
+    });
+  }, [db.siswa, db.jawaban, db.nilai]);
+
+  const essayFilteredStudents = useMemo(() => {
+    const realStudents = db.siswa.filter((s) => !s.nis.startsWith('SIM'));
+    const q = essaySearchQuery.trim().toLowerCase();
+
+    return realStudents.filter((s) => {
+      if (essayClassFilter !== 'ALL' && s.kelas !== essayClassFilter) return false;
+      if (q && !s.nama.toLowerCase().includes(q) && !s.nis.toLowerCase().includes(q)) {
+        return false;
+      }
+
+      const ansMap = db.jawaban[s.nis] || {};
+      const hasEssayAns = [36, 37, 38, 39, 40].some(
+        (no) => String(ansMap[no]?.jawaban || '').trim() !== ''
+      );
+      const hasAnyAns = Object.values(ansMap).some(
+        (a) => String(a.jawaban || '').trim() !== ''
+      );
+      const isGraded = db.nilai[s.nis]?.status_uraian === 'SUDAH';
+
+      if (essayStatusFilter === 'ADA_JAWABAN' && !hasEssayAns && !hasAnyAns) return false;
+      if (essayStatusFilter === 'BELUM_DINILAI' && isGraded) return false;
+      if (essayStatusFilter === 'SUDAH_DINILAI' && !isGraded) return false;
+
+      return true;
+    });
+  }, [db.siswa, db.jawaban, db.nilai, essayClassFilter, essayStatusFilter, essaySearchQuery]);
+
+  // Keep selectedStudentForEssay aligned with the currently active class/filter
+  useEffect(() => {
+    if (essayFilteredStudents.length === 0) return;
+    const stillVisible = essayFilteredStudents.some((s) => s.nis === selectedStudentForEssay);
+    if (!stillVisible) {
+      setSelectedStudentForEssay(essayFilteredStudents[0].nis);
+    }
+  }, [essayFilteredStudents, selectedStudentForEssay]);
 
   // Load selected student's existing essay scores when selectedStudentForEssay changes
   useEffect(() => {
@@ -1664,169 +1739,432 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
           </div>
         )}
 
-        {/* ===================== TAB 3: PENILAIAN URAIAN (NOMOR 36-40) ===================== */}
-        {activeTab === 'ESSAY_GRADING' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left Sidebar: Student Picker */}
-            <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5">
-              <h2 className="text-sm font-bold text-slate-900 mb-3">
-                Pilih Siswa untuk Koreksi Uraian
-              </h2>
-              <div className="space-y-2 max-h-[520px] overflow-y-auto">
-                {db.siswa
-                  .filter((s) => !s.nis.startsWith('SIM'))
-                  .map((s) => {
-                    const nilai = db.nilai[s.nis];
-                    const hasAnswers = Boolean(db.jawaban[s.nis]);
-                    const isSelected = s.nis === selectedStudentForEssay;
+        {/* ===================== TAB 3: PENILAIAN URAIAN PER KELAS (NOMOR 36-40) ===================== */}
+        {activeTab === 'ESSAY_GRADING' && (() => {
+          const selectedEssayStudent = db.siswa.find((s) => s.nis === selectedStudentForEssay);
+          const currentEssayIdx = essayFilteredStudents.findIndex(
+            (s) => s.nis === selectedStudentForEssay
+          );
+          const totalGradedAll = essayClassSummaries.reduce((acc, c) => acc + c.graded, 0);
+          const totalAnsweredAll = essayClassSummaries.reduce((acc, c) => acc + c.answered, 0);
+          const totalStudentsAll = essayClassSummaries.reduce((acc, c) => acc + c.total, 0);
+          const activeClassSummary = essayClassSummaries.find(
+            (c) => c.kelas === essayClassFilter
+          );
+
+          return (
+            <div className="space-y-5">
+              {/* Top Per-Class Selector Grid */}
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-3.5">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      Koreksi Uraian Per Kelas (Soal Nomor 36–40)
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Pilih kelas di bawah untuk memfokuskan pemeriksaan jawaban uraian per kelas.
+                    </p>
+                  </div>
+                  <div className="text-xs text-slate-600 flex items-center gap-3">
+                    <span>
+                      Total Terkoreksi:{' '}
+                      <strong className="font-mono text-emerald-700 tabular-nums">
+                        {totalGradedAll}
+                      </strong>
+                    </span>
+                    <span className="text-slate-300">|</span>
+                    <span>
+                      Ada Jawaban:{' '}
+                      <strong className="font-mono text-blue-700 tabular-nums">
+                        {totalAnsweredAll}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2">
+                  {essayClassSummaries.map((cls) => {
+                    const isActive = essayClassFilter === cls.kelas;
+                    const displayLabel =
+                      cls.kelas === 'GURU-INFORMATIKA' ? 'GURU (Uji)' : cls.kelas;
                     return (
                       <button
-                        key={s.nis}
+                        key={cls.kelas}
                         type="button"
-                        onClick={() => setSelectedStudentForEssay(s.nis)}
-                        className={`w-full text-left p-3 rounded-xl border transition-colors flex items-center justify-between ${
-                          isSelected
-                            ? 'bg-blue-50 border-blue-600 text-slate-900'
-                            : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-700'
+                        onClick={() => {
+                          setEssayClassFilter(cls.kelas);
+                          setEssaySearchQuery('');
+                        }}
+                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                          isActive
+                            ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                            : 'bg-slate-50/70 hover:bg-slate-100 text-slate-800 border-slate-200'
                         }`}
                       >
-                        <div>
-                          <div className="text-xs font-bold text-slate-900">
-                            {s.nama} ({s.nis})
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {s.kelas} · {hasAnswers ? 'Ada Jawaban' : 'Belum Submit'}
-                          </div>
-                        </div>
-                        <div className="text-right">
+                        <div className="text-xs font-bold truncate">{displayLabel}</div>
+                        <div
+                          className={`text-[10px] font-mono tabular-nums mt-1 flex items-center justify-between ${
+                            isActive ? 'text-slate-300' : 'text-slate-500'
+                          }`}
+                        >
+                          <span>{cls.total} Siswa</span>
                           <span
-                            className={`text-[11px] font-semibold block ${
-                              nilai?.status_uraian === 'SUDAH'
-                                ? 'text-emerald-700'
-                                : 'text-amber-700'
+                            className={`font-semibold ${
+                              cls.graded > 0
+                                ? isActive
+                                  ? 'text-emerald-300'
+                                  : 'text-emerald-700'
+                                : cls.answered > 0
+                                ? isActive
+                                  ? 'text-blue-300'
+                                  : 'text-blue-700'
+                                : ''
                             }`}
                           >
-                            {nilai?.status_uraian === 'SUDAH' ? '✓ Sudah Dinilai' : 'Belum Dinilai'}
+                            {cls.graded}/{cls.answered > 0 ? cls.answered : cls.total}
                           </span>
-                          {nilai && (
-                            <span className="font-mono text-xs font-bold text-slate-900 tabular-nums">
-                              Nilai: {nilai.nilai_akhir}
-                            </span>
-                          )}
                         </div>
                       </button>
                     );
                   })}
-              </div>
-            </div>
 
-            {/* Right Area: 5 Essay Questions (No. 36-40), Student Answer, Official Rubric, and Score Input (0-7) */}
-            <form
-              onSubmit={handleSaveEssayGrades}
-              className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-6 space-y-6"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
-                <div>
-                  <span className="text-xs font-semibold text-blue-700">
-                    Koreksi Manual Guru Informatika (Skala 0 – {db.pengaturan.bobot_uraian} per Soal)
-                  </span>
-                  <h2 className="text-lg font-bold text-slate-900">
-                    Jawaban Uraian —{' '}
-                    {db.siswa.find((s) => s.nis === selectedStudentForEssay)?.nama} (
-                    {selectedStudentForEssay})
-                  </h2>
-                </div>
-                <button
-                  type="submit"
-                  className="px-4 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl flex items-center gap-2"
-                >
-                  <Save className="w-4 h-4" />
-                  Simpan Skor & Hitung Ulang Nilai Akhir
-                </button>
-              </div>
-
-              {db.bank_soal
-                .filter((q) => q.tipe === 'URAIAN')
-                .map((q) => {
-                  const studentAns =
-                    db.jawaban[selectedStudentForEssay]?.[q.no]?.jawaban ||
-                    '(Siswa tidak mengisi jawaban pada soal ini)';
-                  const currentScore = essayScoreInputs[q.no] ?? 0;
-
-                  return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEssayClassFilter('ALL');
+                      setEssaySearchQuery('');
+                    }}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      essayClassFilter === 'ALL'
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                        : 'bg-slate-50/70 hover:bg-slate-100 text-slate-800 border-slate-200'
+                    }`}
+                  >
+                    <div className="text-xs font-bold truncate">Semua Kelas</div>
                     <div
-                      key={q.id}
-                      className="p-5 bg-slate-50 border border-slate-200 rounded-xl space-y-4"
+                      className={`text-[10px] font-mono tabular-nums mt-1 flex items-center justify-between ${
+                        essayClassFilter === 'ALL' ? 'text-slate-300' : 'text-slate-500'
+                      }`}
                     >
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="text-sm font-bold text-slate-900 whitespace-pre-line">
-                          Soal Nomor {q.no}: {q.teks}
+                      <span>{totalStudentsAll} Siswa</span>
+                      <span>{totalGradedAll} Dinilai</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* Left Sidebar: Student Picker for Active Class */}
+                <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {essayClassFilter === 'ALL'
+                          ? 'Semua Peserta'
+                          : `Kelas ${essayClassFilter}`}
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        {activeClassSummary
+                          ? `${activeClassSummary.graded} sudah dinilai · ${activeClassSummary.answered} ada jawaban · ${activeClassSummary.total} siswa`
+                          : `${totalGradedAll} sudah dinilai · ${totalAnsweredAll} ada jawaban`}
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 tabular-nums">
+                      {essayFilteredStudents.length}
+                    </span>
+                  </div>
+
+                  {/* Search inside class */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={essaySearchQuery}
+                      onChange={(e) => setEssaySearchQuery(e.target.value)}
+                      placeholder="Cari nama atau NIS di kelas ini..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  {/* Quick Status Filter inside class */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: 'ALL', label: 'Semua' },
+                        { id: 'ADA_JAWABAN', label: 'Ada Jawaban' },
+                        { id: 'BELUM_DINILAI', label: 'Belum Dinilai' },
+                        { id: 'SUDAH_DINILAI', label: 'Sudah Dinilai' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setEssayStatusFilter(opt.id)}
+                        className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer ${
+                          essayStatusFilter === opt.id
+                            ? 'bg-blue-700 text-white border-blue-700'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Student list */}
+                  <div className="space-y-2 max-h-[520px] overflow-y-auto pr-0.5">
+                    {essayFilteredStudents.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                        Tidak ada siswa yang sesuai dengan filter pada kelas ini.
+                      </div>
+                    ) : (
+                      essayFilteredStudents.map((s, idx) => {
+                        const nilai = db.nilai[s.nis];
+                        const ansMap = db.jawaban[s.nis] || {};
+                        const essayAnsweredCount = [36, 37, 38, 39, 40].filter(
+                          (no) => String(ansMap[no]?.jawaban || '').trim() !== ''
+                        ).length;
+                        const hasAnyAnswers = Object.values(ansMap).some(
+                          (a) => String(a.jawaban || '').trim() !== ''
+                        );
+                        const isSelected = s.nis === selectedStudentForEssay;
+
+                        return (
+                          <button
+                            key={s.nis}
+                            type="button"
+                            onClick={() => setSelectedStudentForEssay(s.nis)}
+                            className={`w-full text-left p-3 rounded-xl border transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                              isSelected
+                                ? 'bg-blue-50 border-blue-600 text-slate-900'
+                                : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-700'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-900 truncate">
+                                {idx + 1}. {s.nama}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                <span className="font-mono">{s.nis}</span> · {s.kelas} ·{' '}
+                                {essayAnsweredCount > 0 ? (
+                                  <span className="text-blue-700 font-semibold">
+                                    {essayAnsweredCount}/5 Uraian Diisi
+                                  </span>
+                                ) : hasAnyAnswers ? (
+                                  <span className="text-slate-600">Uraian Kosong</span>
+                                ) : (
+                                  <span>Belum Mengerjakan</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <span
+                                className={`text-[11px] font-semibold block ${
+                                  nilai?.status_uraian === 'SUDAH'
+                                    ? 'text-emerald-700'
+                                    : 'text-amber-700'
+                                }`}
+                              >
+                                {nilai?.status_uraian === 'SUDAH' ? '✓ Dinilai' : 'Belum'}
+                              </span>
+                              {nilai && (
+                                <span className="font-mono text-xs font-bold text-slate-900 tabular-nums">
+                                  {nilai.nilai_akhir}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Right Area: 5 Essay Questions (No. 36-40), Student Answer, Official Rubric, and Score Input (0-7) */}
+                {selectedEssayStudent ? (
+                  <form
+                    onSubmit={handleSaveEssayGrades}
+                    className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-6 space-y-6"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[11px] font-bold">
+                            {selectedEssayStudent.kelas}
+                          </span>
+                          <span className="text-xs font-semibold text-blue-700">
+                            Koreksi Manual Guru (Skala 0 – {db.pengaturan.bobot_uraian} per Soal)
+                          </span>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0 bg-white px-3 py-2 rounded-lg border border-slate-300">
-                          <label className="text-xs font-bold text-slate-700">
-                            Skor (0–{db.pengaturan.bobot_uraian}):
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={db.pengaturan.bobot_uraian}
-                            step={0.5}
-                            value={currentScore}
-                            onChange={(e) =>
-                              setEssayScoreInputs((prev) => ({
-                                ...prev,
-                                [q.no]: Number(e.target.value),
-                              }))
-                            }
-                            className="w-16 px-2 py-1 text-sm font-mono font-bold text-center border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600 tabular-nums"
-                          />
-                        </div>
+                        <h2 className="text-lg font-bold text-slate-900 mt-1">
+                          Jawaban Uraian — {selectedEssayStudent.nama} ({selectedEssayStudent.nis})
+                        </h2>
                       </div>
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {/* Student Answer Box */}
-                        <div className="p-3.5 bg-white border border-slate-200 rounded-lg">
-                          <div className="text-xs font-bold text-slate-700 mb-1.5">
-                            Jawaban Siswa:
+                      <div className="flex flex-wrap items-center gap-2">
+                        {essayFilteredStudents.length > 1 && currentEssayIdx >= 0 && (
+                          <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+                            <button
+                              type="button"
+                              disabled={currentEssayIdx <= 0}
+                              onClick={() =>
+                                setSelectedStudentForEssay(
+                                  essayFilteredStudents[currentEssayIdx - 1].nis
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 hover:bg-white disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                              title="Siswa Sebelumnya di Kelas Ini"
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                              Prev
+                            </button>
+                            <span className="px-2 text-[11px] font-mono font-bold text-slate-600 tabular-nums">
+                              {currentEssayIdx + 1}/{essayFilteredStudents.length}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={currentEssayIdx >= essayFilteredStudents.length - 1}
+                              onClick={() =>
+                                setSelectedStudentForEssay(
+                                  essayFilteredStudents[currentEssayIdx + 1].nis
+                                )
+                              }
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 hover:bg-white disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                              title="Siswa Berikutnya di Kelas Ini"
+                            >
+                              Next
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-                          <pre className="text-xs font-mono text-slate-900 whitespace-pre-wrap leading-relaxed">
-                            {studentAns}
-                          </pre>
-                        </div>
-
-                        {/* Official Rubric Reference Box */}
-                        <div className="p-3.5 bg-blue-50/60 border border-blue-200 rounded-lg">
-                          <div className="text-xs font-bold text-blue-950 mb-1.5">
-                            Kunci Jawaban & Rubrik Pedoman Penskoran:
-                          </div>
-                          <pre className="text-xs font-mono text-blue-900 whitespace-pre-wrap leading-relaxed">
-                            {q.kunci}
-                          </pre>
-                        </div>
+                        )}
+                        <button
+                          type="submit"
+                          className="px-4 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl flex items-center gap-2 cursor-pointer"
+                        >
+                          <Save className="w-4 h-4" />
+                          Simpan Skor & Hitung Ulang
+                        </button>
                       </div>
                     </div>
-                  );
-                })}
 
-              <div className="pt-4 border-t border-slate-200 flex items-center justify-between">
-                <span className="text-xs text-slate-600">
-                  Total Skor Uraian Saat Ini:{' '}
-                  <strong className="font-mono text-sm text-slate-900 tabular-nums">
-                    {Object.values(essayScoreInputs).reduce((a, b) => a + b, 0)} /{' '}
-                    {db.pengaturan.bobot_uraian * 5} Poin
-                  </strong>
-                </span>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl flex items-center gap-2"
-                >
-                  <Save className="w-4 h-4" />
-                  Simpan Skor & Hitung Ulang Nilai Akhir
-                </button>
+                    {db.bank_soal
+                      .filter((q) => q.tipe === 'URAIAN')
+                      .map((q) => {
+                        const studentAns =
+                          db.jawaban[selectedStudentForEssay]?.[q.no]?.jawaban ||
+                          '(Siswa tidak mengisi jawaban pada soal ini)';
+                        const currentScore = essayScoreInputs[q.no] ?? 0;
+
+                        return (
+                          <div
+                            key={q.id}
+                            className="p-5 bg-slate-50 border border-slate-200 rounded-xl space-y-4"
+                          >
+                            <div className="flex items-start justify-between gap-4">
+                              <div className="text-sm font-bold text-slate-900 whitespace-pre-line">
+                                Soal Nomor {q.no}: {q.teks}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0 bg-white px-3 py-2 rounded-lg border border-slate-300">
+                                <label className="text-xs font-bold text-slate-700">
+                                  Skor (0–{db.pengaturan.bobot_uraian}):
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={db.pengaturan.bobot_uraian}
+                                  step={0.5}
+                                  value={currentScore}
+                                  onChange={(e) =>
+                                    setEssayScoreInputs((prev) => ({
+                                      ...prev,
+                                      [q.no]: Number(e.target.value),
+                                    }))
+                                  }
+                                  className="w-16 px-2 py-1 text-sm font-mono font-bold text-center border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600 tabular-nums"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              {/* Student Answer Box */}
+                              <div className="p-3.5 bg-white border border-slate-200 rounded-lg">
+                                <div className="text-xs font-bold text-slate-700 mb-1.5">
+                                  Jawaban Siswa:
+                                </div>
+                                <pre className="text-xs font-mono text-slate-900 whitespace-pre-wrap leading-relaxed">
+                                  {studentAns}
+                                </pre>
+                              </div>
+
+                              {/* Official Rubric Reference Box */}
+                              <div className="p-3.5 bg-blue-50/60 border border-blue-200 rounded-lg">
+                                <div className="text-xs font-bold text-blue-950 mb-1.5">
+                                  Kunci Jawaban & Rubrik Pedoman Penskoran:
+                                </div>
+                                <pre className="text-xs font-mono text-blue-900 whitespace-pre-wrap leading-relaxed">
+                                  {q.kunci}
+                                </pre>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                    <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                      <span className="text-xs text-slate-600">
+                        Total Skor Uraian Saat Ini:{' '}
+                        <strong className="font-mono text-sm text-slate-900 tabular-nums">
+                          {Object.values(essayScoreInputs).reduce((a, b) => a + b, 0)} /{' '}
+                          {db.pengaturan.bobot_uraian * 5} Poin
+                        </strong>
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="submit"
+                          className="px-5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl flex items-center gap-2 cursor-pointer"
+                        >
+                          <Save className="w-4 h-4" />
+                          Simpan Skor & Hitung Ulang Nilai Akhir
+                        </button>
+                        {currentEssayIdx >= 0 &&
+                          currentEssayIdx < essayFilteredStudents.length - 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const fresh = loadDatabase();
+                                const updatedNilai = calculateStudentScoreServerSide(
+                                  fresh,
+                                  selectedStudentForEssay,
+                                  essayScoreInputs
+                                );
+                                updatedNilai.status_uraian = 'SUDAH';
+                                fresh.nilai[selectedStudentForEssay] = updatedNilai;
+                                saveDatabase(fresh);
+                                setDb(fresh);
+                                const nextStudent = essayFilteredStudents[currentEssayIdx + 1];
+                                setSelectedStudentForEssay(nextStudent.nis);
+                                showToast(
+                                  `Skor ${selectedEssayStudent.nama} disimpan (Nilai: ${updatedNilai.nilai_akhir}). Lanjut ke ${nextStudent.nama}.`
+                                );
+                              }}
+                              className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer"
+                            >
+                              Simpan &amp; Siswa Berikutnya
+                              <ChevronRight className="w-4 h-4" />
+                            </button>
+                          )}
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">
+                    Pilih kelas dan siswa di sebelah kiri untuk mulai memeriksa jawaban uraian.
+                  </div>
+                )}
               </div>
-            </form>
-          </div>
-        )}
+            </div>
+          );
+        })()}
 
         {/* ===================== TAB 4: REKAP NILAI & ANALISIS BUTIR SOAL ===================== */}
         {activeTab === 'SCORES_ANALYTICS' && (
