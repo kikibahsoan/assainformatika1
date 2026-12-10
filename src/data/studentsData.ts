@@ -140,8 +140,9 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'Syafrudin Ahmad', kelas: '10-APHP-2' },
   { nama: 'YAHNUR CAHYANI', kelas: '10-APHP-2' },
 
-  // ===================== 10-BUSANA (16 Siswa) =====================
+  // ===================== 10-BUSANA (17 Siswa) =====================
   { nama: 'DZAKIRA QANITA LASTRIAN', kelas: '10-BUSANA' },
+  { nama: 'Fadila Aristantia Pedis', kelas: '10-BUSANA', nis: '10342' },
   { nama: 'FITRA AISAH L. HUNTUA', kelas: '10-BUSANA' },
   { nama: 'HAURAA SARINAH TUMAMPAS', kelas: '10-BUSANA' },
   { nama: 'HUMAIRA RAMADHANI HASIM', kelas: '10-BUSANA' },
@@ -225,7 +226,7 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'SRI ADELIYA PUTRI HASAN', kelas: '10-CANTIK-2' },
   { nama: 'YUSNIATI R. HUSAIN', kelas: '10-CANTIK-2' },
 
-  // ===================== 10-DKV-1 (27 Siswa) =====================
+  // ===================== 10-DKV-1 (28 Siswa) =====================
   { nama: 'Abd. Rahmat Azriel Said', kelas: '10-DKV-1' },
   { nama: 'Abdul Rasid Ladiku', kelas: '10-DKV-1' },
   { nama: 'Abdullah Alghifari Harun', kelas: '10-DKV-1' },
@@ -250,6 +251,7 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'NATASYA ANINDYA PEDJU', kelas: '10-DKV-1' },
   { nama: 'NIYA ANGRAINI ABDUL', kelas: '10-DKV-1' },
   { nama: 'Nur Fadilan Arsala', kelas: '10-DKV-1' },
+  { nama: 'Radit Latala', kelas: '10-DKV-1', nis: '10337' },
   { nama: 'REGILITHA PUTRI DUKALANG', kelas: '10-DKV-1' },
   { nama: 'Suci Ramadhani Male', kelas: '10-DKV-1' },
   { nama: 'Tisya Nur Alfiah Daud', kelas: '10-DKV-1' },
@@ -311,14 +313,16 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'Tri Rafiana Halid', kelas: '10-DKV-3' },
   { nama: 'Wilda L Mandaili', kelas: '10-DKV-3', nis: '10334' },
 
-  // ===================== 10-HOTEL-1 (29 Siswa) =====================
+  // ===================== 10-HOTEL-1 (33 Siswa) =====================
   { nama: 'Abdul Radjak Radji', kelas: '10-HOTEL-1' },
+  { nama: 'Aisyah Putri Idris', kelas: '10-HOTEL-1', nis: '10338' },
   { nama: 'Aldi Fauzi Ibrahim', kelas: '10-HOTEL-1' },
   { nama: 'ALIFAH NAJWA NADIRA SUAIB', kelas: '10-HOTEL-1' },
   { nama: 'ALMIRANDA DAUD', kelas: '10-HOTEL-1' },
   { nama: 'ANISSA IBRAHIM', kelas: '10-HOTEL-1' },
   { nama: 'Aulia Saleh', kelas: '10-HOTEL-1' },
   { nama: 'Ayub Mafin Pratama Mangantar', kelas: '10-HOTEL-1' },
+  { nama: 'Danang Wahyu', kelas: '10-HOTEL-1', nis: '10339' },
   { nama: 'Dias Ramdan Ahmad', kelas: '10-HOTEL-1' },
   { nama: 'Fauzan R. Lakoro', kelas: '10-HOTEL-1' },
   { nama: 'Fauzan Satria Nasaru', kelas: '10-HOTEL-1' },
@@ -327,6 +331,7 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'MOH. ALFACHRY PUTRA D. BAKAR', kelas: '10-HOTEL-1' },
   { nama: 'Mohamad Abdul Azis Pakaya', kelas: '10-HOTEL-1' },
   { nama: 'Nabila Syarifa Quraisy', kelas: '10-HOTEL-1' },
+  { nama: 'Nadira Putri Rahmola', kelas: '10-HOTEL-1', nis: '10340' },
   { nama: 'Natasya Eka Putri Yusuf', kelas: '10-HOTEL-1' },
   { nama: 'NAURA DINDA KIRANA', kelas: '10-HOTEL-1' },
   { nama: 'Nugrah F. Razak', kelas: '10-HOTEL-1' },
@@ -341,6 +346,7 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'Sintia Antuke', kelas: '10-HOTEL-1' },
   { nama: 'Sri Anasta Ismail', kelas: '10-HOTEL-1' },
   { nama: 'TASYA LATIF', kelas: '10-HOTEL-1' },
+  { nama: 'Yunisra Nur Azizah', kelas: '10-HOTEL-1', nis: '10341' },
 
   // ===================== 10-HOTEL-2 (29 Siswa) =====================
   { nama: 'ABD. RAHMAN I. PAKAYA', kelas: '10-HOTEL-2' },

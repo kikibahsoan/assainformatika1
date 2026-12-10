@@ -633,14 +633,11 @@ export function loadDatabase(): SpreadsheetDatabase {
           needsSave = true;
         }
 
-        // Ensure 5 Login Percobaan Guru Informatika (GURU01..GURU05) & all Kelas 10 students (including Sifa & Wilda L Mandaili in 10-DKV-3, Amita & Putri R.Daud in 10-HOTEL-3) exist in cached DB
-        const hasGuru01 = parsed.siswa?.some((s) => s.nis === 'GURU01');
-        const hasSifaDkv3 = parsed.siswa?.some((s) => s.nis === '10333');
-        const hasWildaDkv3 = parsed.siswa?.some((s) => s.nis === '10334');
-        const hasAmitaHotel3 = parsed.siswa?.some((s) => s.nis === '10335');
-        const hasPutriHotel3 = parsed.siswa?.some((s) => s.nis === '10336');
-        if (!hasGuru01 || !hasSifaDkv3 || !hasWildaDkv3 || !hasAmitaHotel3 || !hasPutriHotel3) {
-          const freshStudents = buildInitialStudentsList();
+        // Ensure all default students (5 Guru Percobaan + all Kelas 10 students) exist in cached DB
+        const freshStudents = buildInitialStudentsList();
+        const existingNisSet = new Set((parsed.siswa || []).map((s) => s.nis));
+        const hasMissingDefaultStudent = freshStudents.some((s) => !existingNisSet.has(s.nis));
+        if (hasMissingDefaultStudent) {
           const freshNisSet = new Set(freshStudents.map((s) => s.nis));
           const extraStudents = (parsed.siswa || []).filter((s) => !freshNisSet.has(s.nis));
           parsed.siswa = [...freshStudents, ...extraStudents];
