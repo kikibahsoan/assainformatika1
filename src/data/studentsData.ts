@@ -348,12 +348,13 @@ export const DATA_KELAS_10_SISWA: RawStudentEntry[] = [
   { nama: 'TASYA LATIF', kelas: '10-HOTEL-1' },
   { nama: 'Yunisra Nur Azizah', kelas: '10-HOTEL-1', nis: '10341' },
 
-  // ===================== 10-HOTEL-2 (29 Siswa) =====================
+  // ===================== 10-HOTEL-2 (30 Siswa) =====================
   { nama: 'ABD. RAHMAN I. PAKAYA', kelas: '10-HOTEL-2' },
   { nama: 'Alif Maulana', kelas: '10-HOTEL-2' },
   { nama: 'ALMIRA DWI ISLAMIYA MOODUTO', kelas: '10-HOTEL-2' },
   { nama: 'ALYSYA SALSABIL IDRIS', kelas: '10-HOTEL-2' },
   { nama: 'Amelia Pratiwi Huntoyungo', kelas: '10-HOTEL-2' },
+  { nama: 'Aprianto Yulamuhu', kelas: '10-HOTEL-2', nis: '10343' },
   { nama: 'ATIKA AFRILIYANI DJAMALU', kelas: '10-HOTEL-2' },
   { nama: 'Ayup Suleman', kelas: '10-HOTEL-2' },
   { nama: 'FADLAN POLINGGAPO', kelas: '10-HOTEL-2' },
