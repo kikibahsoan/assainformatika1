@@ -570,7 +570,8 @@ export function calculateStudentScoreServerSide(
     skor_uraian: Math.round(skor_uraian * 100) / 100,
     skor_uraian_per_soal: essayScoresMap,
     nilai_akhir,
-    status_uraian: allEssaysGraded ? 'SUDAH' : 'BELUM',
+    status_uraian:
+      prevNilai?.status_uraian === 'SUDAH' || allEssaysGraded ? 'SUDAH' : 'BELUM',
     jumlah_pelanggaran: session?.jumlah_pelanggaran || 0,
     durasi_menit,
     waktu_selesai: prevNilai?.waktu_selesai || new Date().toISOString(),

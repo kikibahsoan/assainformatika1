@@ -112,7 +112,9 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
     const initial = loadDatabase().siswa.find((s) => s.kelas === KELAS_10_LIST[0]);
     return initial?.nis || loadDatabase().siswa[0]?.nis || '10001';
   });
-  const [essayScoreInputs, setEssayScoreInputs] = useState<Record<number, number>>({});
+  const [essayScoreInputs, setEssayScoreInputs] = useState<Record<number, string>>({});
+  const [selectedScoreClassFilter, setSelectedScoreClassFilter] = useState<string>('ALL');
+  const [scoreSearchQuery, setScoreSearchQuery] = useState<string>('');
   const [gasStatusText, setGasStatusText] = useState<string>(
     'Terhubung Otomatis ke Web App Google Apps Script'
   );
@@ -290,15 +292,18 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
     }
   }, [essayFilteredStudents, selectedStudentForEssay]);
 
-  // Load selected student's existing essay scores when selectedStudentForEssay changes
+  // Load selected student's existing essay scores ONLY when switching student (never overwrite while teacher is typing!)
   useEffect(() => {
-    const existingNilai = db.nilai[selectedStudentForEssay];
-    const initialMap: Record<number, number> = {};
-    [36, 37, 38, 39, 40].forEach((no) => {
-      initialMap[no] = existingNilai?.skor_uraian_per_soal?.[no] ?? 0;
+    const fresh = loadDatabase();
+    const existingNilai = fresh.nilai[selectedStudentForEssay];
+    const essayQs = fresh.bank_soal.filter((q) => q.tipe === 'URAIAN');
+    const initialMap: Record<number, string> = {};
+    essayQs.forEach((q) => {
+      const saved = existingNilai?.skor_uraian_per_soal?.[q.no];
+      initialMap[q.no] = typeof saved === 'number' && !Number.isNaN(saved) ? String(saved) : '0';
     });
     setEssayScoreInputs(initialMap);
-  }, [selectedStudentForEssay, db.nilai]);
+  }, [selectedStudentForEssay]);
 
   // Filtered students list sorted so active/submitted students appear at the top in real-time
   const visibleStudents = useMemo(() => {
@@ -484,31 +489,93 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
 
   // ===================== ESSAY GRADING HANDLER =====================
 
-  const handleSaveEssayGrades = (e: React.FormEvent) => {
-    e.preventDefault();
-    const fresh = loadDatabase();
-    const updatedNilai = calculateStudentScoreServerSide(
-      fresh,
-      selectedStudentForEssay,
-      essayScoreInputs
-    );
-    updatedNilai.status_uraian = 'SUDAH';
-    fresh.nilai[selectedStudentForEssay] = updatedNilai;
-    saveDatabase(fresh);
-    setDb(fresh);
-    showToast(
-      `Skor uraian NIS ${selectedStudentForEssay} disimpan. Nilai Akhir otomatis dihitung ulang menjadi ${updatedNilai.nilai_akhir}!`
-    );
+  const parseEssayScoreInputs = (
+    rawMap: Record<number, string>,
+    maxBobot: number,
+    essayNos: number[]
+  ): Record<number, number> => {
+    const parsed: Record<number, number> = {};
+    essayNos.forEach((no) => {
+      const rawStr = String(rawMap[no] ?? '0')
+        .replace(',', '.')
+        .trim();
+      const val = rawStr === '' ? 0 : Number(rawStr);
+      if (Number.isFinite(val)) {
+        parsed[no] = Math.round(Math.min(maxBobot, Math.max(0, val)) * 100) / 100;
+      } else {
+        parsed[no] = 0;
+      }
+    });
+    return parsed;
   };
 
-  // ===================== CSV EXPORT HANDLER =====================
+  const commitEssayGrades = (targetNis: string, nextNisAfterSave?: string) => {
+    if (!targetNis) return;
+    const fresh = loadDatabase();
+    const essayNos = fresh.bank_soal
+      .filter((q) => q.tipe === 'URAIAN')
+      .map((q) => q.no);
+    const numericScores = parseEssayScoreInputs(
+      essayScoreInputs,
+      fresh.pengaturan.bobot_uraian,
+      essayNos
+    );
 
-  const handleExportNilaiCsv = () => {
+    const updatedNilai = calculateStudentScoreServerSide(fresh, targetNis, numericScores);
+    updatedNilai.status_uraian = 'SUDAH';
+    fresh.nilai[targetNis] = updatedNilai;
+    saveDatabase(fresh);
+    setDb({ ...fresh });
+
+    const targetStudent = fresh.siswa.find((s) => s.nis === targetNis);
+    if (nextNisAfterSave) {
+      const nextStudent = fresh.siswa.find((s) => s.nis === nextNisAfterSave);
+      setSelectedStudentForEssay(nextNisAfterSave);
+      showToast(
+        `Skor uraian ${targetStudent?.nama || targetNis} tersimpan (Nilai Akhir: ${updatedNilai.nilai_akhir}). Lanjut ke ${nextStudent?.nama || nextNisAfterSave}.`
+      );
+    } else {
+      const normalizedInputs: Record<number, string> = {};
+      essayNos.forEach((no) => {
+        normalizedInputs[no] = String(numericScores[no]);
+      });
+      setEssayScoreInputs(normalizedInputs);
+      showToast(
+        `Skor uraian ${targetStudent?.nama || targetNis} tersimpan! Nilai Akhir: ${updatedNilai.nilai_akhir} (tersinkron ke Spreadsheet).`
+      );
+    }
+
+    // Sync updated essay score & final score to Google Spreadsheet in background
+    void syncAllWithGoogleSpreadsheet();
+  };
+
+  const handleSaveEssayGrades = (e: React.FormEvent) => {
+    e.preventDefault();
+    commitEssayGrades(selectedStudentForEssay);
+  };
+
+  // ===================== PER-CLASS EXCEL & CSV EXPORT HANDLERS =====================
+
+  const getStudentsForClassExport = (targetClass: string): SiswaRecord[] => {
+    const realStudents = db.siswa.filter((s) => !s.nis.startsWith('SIM'));
+    if (targetClass === 'ALL') return realStudents;
+    return realStudents.filter((s) => s.kelas === targetClass);
+  };
+
+  const escapeHtmlCell = (val: string | number) =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const handleExportNilaiCsv = (targetClass: string = selectedScoreClassFilter) => {
+    const targetStudents = getStudentsForClassExport(targetClass);
     const headers = [
+      'No',
       'NIS',
       'Nama Siswa',
       'Kelas',
-      'Ruang',
       'Skor PG (Maks 10)',
       'Skor PGK (Maks 20)',
       'Skor Menjodohkan (Maks 15)',
@@ -520,35 +587,126 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
       'Durasi (Menit)',
     ];
 
-    const rows = visibleStudents.map((s) => {
+    const rows = targetStudents.map((s, idx) => {
       const n = db.nilai[s.nis] || calculateStudentScoreServerSide(db, s.nis);
+      const safeName = `"${String(s.nama).replace(/"/g, '""')}"`;
       return [
+        idx + 1,
         s.nis,
-        `"${s.nama}"`,
+        safeName,
         s.kelas,
-        s.ruang,
         n.skor_pg,
         n.skor_pgk,
         n.skor_menjodohkan,
         n.skor_isian,
         n.skor_uraian,
         n.nilai_akhir,
-        n.status_uraian,
+        n.status_uraian === 'SUDAH' ? 'Sudah Dinilai' : 'Belum Dinilai',
         n.jumlah_pelanggaran,
         n.durasi_menit,
       ].join(',');
     });
 
-    const csvContent = [headers.join(','), ...rows].join('\n');
+    const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
+    const classSuffix =
+      targetClass === 'ALL' ? 'Semua_Kelas' : `Kelas_${targetClass.replace(/\s+/g, '_')}`;
     link.href = url;
-    link.setAttribute('download', `Rekap_Nilai_ASAS_Informatika_SMKN2_Gorontalo.csv`);
+    link.setAttribute('download', `Rekap_Nilai_ASAS_Informatika_${classSuffix}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    showToast(
+      `Berhasil mengunduh CSV nilai ${targetClass === 'ALL' ? 'Semua Kelas' : `Kelas ${targetClass}`} (${targetStudents.length} siswa).`
+    );
+  };
+
+  const handleExportNilaiExcel = (targetClass: string = selectedScoreClassFilter) => {
+    const targetStudents = getStudentsForClassExport(targetClass);
+    const classTitle = targetClass === 'ALL' ? 'SEMUA KELAS X' : `KELAS ${targetClass}`;
+    const todayStr = new Date().toLocaleDateString('id-ID', {
+      day: '2-digit',
+      month: 'long',
+      year: 'numeric',
+    });
+
+    const bodyRows = targetStudents
+      .map((s, idx) => {
+        const n = db.nilai[s.nis] || calculateStudentScoreServerSide(db, s.nis);
+        return `<tr>
+          <td style="text-align:center;">${idx + 1}</td>
+          <td style="mso-number-format:'\\@';text-align:center;">${escapeHtmlCell(s.nis)}</td>
+          <td>${escapeHtmlCell(s.nama)}</td>
+          <td style="text-align:center;">${escapeHtmlCell(s.kelas)}</td>
+          <td style="text-align:right;">${n.skor_pg}</td>
+          <td style="text-align:right;">${n.skor_pgk}</td>
+          <td style="text-align:right;">${n.skor_menjodohkan}</td>
+          <td style="text-align:right;">${n.skor_isian}</td>
+          <td style="text-align:right;">${n.skor_uraian}</td>
+          <td style="text-align:right;font-weight:bold;">${n.nilai_akhir}</td>
+          <td style="text-align:center;">${n.status_uraian === 'SUDAH' ? 'Sudah Dinilai' : 'Belum Dinilai'}</td>
+          <td style="text-align:center;">${n.jumlah_pelanggaran}</td>
+          <td style="text-align:center;">${n.durasi_menit}</td>
+        </tr>`;
+      })
+      .join('');
+
+    const htmlTable = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+      <head>
+        <meta charset="UTF-8" />
+        <style>
+          table { border-collapse: collapse; font-family: Arial, sans-serif; font-size: 11pt; }
+          th, td { border: 1px solid #94a3b8; padding: 6px 10px; }
+          th { background-color: #0f172a; color: #ffffff; font-weight: bold; }
+          .title { font-size: 13pt; font-weight: bold; border: none; padding: 8px 0; }
+          .subtitle { font-size: 10pt; color: #334155; border: none; padding: 0 0 10px 0; }
+        </style>
+      </head>
+      <body>
+        <table>
+          <tr><td colspan="13" class="title">REKAP HASIL NILAI ${escapeHtmlCell(db.pengaturan.judul_ujian.toUpperCase())}</td></tr>
+          <tr><td colspan="13" class="subtitle">${escapeHtmlCell(classTitle)} · Total: ${targetStudents.length} Peserta · Diunduh: ${escapeHtmlCell(todayStr)}</td></tr>
+          <thead>
+            <tr>
+              <th>No</th>
+              <th>NIS</th>
+              <th>Nama Peserta Didik</th>
+              <th>Kelas</th>
+              <th>PG (Maks 10)</th>
+              <th>PGK (Maks 20)</th>
+              <th>Menjodohkan (Maks 15)</th>
+              <th>Isian (Maks 20)</th>
+              <th>Uraian (Maks 35)</th>
+              <th>Nilai Akhir</th>
+              <th>Status Koreksi Uraian</th>
+              <th>Pelanggaran</th>
+              <th>Durasi (Menit)</th>
+            </tr>
+          </thead>
+          <tbody>${bodyRows}</tbody>
+        </table>
+      </body>
+    </html>`;
+
+    const blob = new Blob(['\uFEFF', htmlTable], {
+      type: 'application/vnd.ms-excel;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const classSuffix =
+      targetClass === 'ALL' ? 'Semua_Kelas' : `Kelas_${targetClass.replace(/\s+/g, '_')}`;
+    link.href = url;
+    link.setAttribute('download', `Rekap_Nilai_ASAS_Informatika_${classSuffix}.xls`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast(
+      `Berhasil mengunduh Excel nilai ${targetClass === 'ALL' ? 'Semua Kelas' : `Kelas ${targetClass}`} (${targetStudents.length} siswa).`
+    );
   };
 
   // ===================== PASTE / CSV IMPORT PREVIEW & SAVE =====================
@@ -764,21 +922,33 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
   }, [db]);
 
   const allScoresList = useMemo(() => {
-    return visibleStudents
-      .filter((s) => !s.nis.startsWith('SIM'))
+    const q = scoreSearchQuery.trim().toLowerCase();
+    return db.siswa
+      .filter((s) => {
+        if (s.nis.startsWith('SIM')) return false;
+        if (selectedScoreClassFilter !== 'ALL' && s.kelas !== selectedScoreClassFilter) {
+          return false;
+        }
+        if (q && !s.nama.toLowerCase().includes(q) && !s.nis.toLowerCase().includes(q)) {
+          return false;
+        }
+        return true;
+      })
       .map((s) => db.nilai[s.nis] || calculateStudentScoreServerSide(db, s.nis));
-  }, [visibleStudents, db]);
+  }, [db, selectedScoreClassFilter, scoreSearchQuery]);
 
   const scoreStats = useMemo(() => {
     if (allScoresList.length === 0) {
-      return { avg: 0, max: 0, min: 0 };
+      return { avg: 0, max: 0, min: 0, gradedCount: 0 };
     }
     const vals = allScoresList.map((n) => n.nilai_akhir);
     const sum = vals.reduce((a, b) => a + b, 0);
+    const gradedCount = allScoresList.filter((n) => n.status_uraian === 'SUDAH').length;
     return {
       avg: Math.round((sum / vals.length) * 100) / 100,
       max: Math.max(...vals),
       min: Math.min(...vals),
+      gradedCount,
     };
   }, [allScoresList]);
 
@@ -2053,35 +2223,97 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                         const studentAns =
                           db.jawaban[selectedStudentForEssay]?.[q.no]?.jawaban ||
                           '(Siswa tidak mengisi jawaban pada soal ini)';
-                        const currentScore = essayScoreInputs[q.no] ?? 0;
+                        const maxBobot = db.pengaturan.bobot_uraian;
+                        const currentRawStr = essayScoreInputs[q.no] ?? '0';
+                        const currentNumVal = Number(currentRawStr.replace(',', '.'));
+                        const quickButtons = Array.from(
+                          { length: Math.floor(maxBobot) + 1 },
+                          (_, i) => i
+                        );
 
                         return (
                           <div
                             key={q.id}
                             className="p-5 bg-slate-50 border border-slate-200 rounded-xl space-y-4"
                           >
-                            <div className="flex items-start justify-between gap-4">
+                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
                               <div className="text-sm font-bold text-slate-900 whitespace-pre-line">
                                 Soal Nomor {q.no}: {q.teks}
                               </div>
-                              <div className="flex items-center gap-2 shrink-0 bg-white px-3 py-2 rounded-lg border border-slate-300">
-                                <label className="text-xs font-bold text-slate-700">
-                                  Skor (0–{db.pengaturan.bobot_uraian}):
-                                </label>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={db.pengaturan.bobot_uraian}
-                                  step={0.5}
-                                  value={currentScore}
-                                  onChange={(e) =>
-                                    setEssayScoreInputs((prev) => ({
-                                      ...prev,
-                                      [q.no]: Number(e.target.value),
-                                    }))
-                                  }
-                                  className="w-16 px-2 py-1 text-sm font-mono font-bold text-center border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600 tabular-nums"
-                                />
+                              <div className="flex flex-col items-end gap-2 shrink-0">
+                                <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-lg border border-slate-300 shadow-2xs">
+                                  <label
+                                    htmlFor={`essay-score-${q.no}`}
+                                    className="text-xs font-bold text-slate-700 whitespace-nowrap"
+                                  >
+                                    Skor (0–{maxBobot}):
+                                  </label>
+                                  <input
+                                    id={`essay-score-${q.no}`}
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={currentRawStr}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      if (val === '' || /^\d{0,2}([.,]\d{0,2})?$/.test(val)) {
+                                        const numericCheck = Number(val.replace(',', '.'));
+                                        if (val !== '' && numericCheck > maxBobot) {
+                                          setEssayScoreInputs((prev) => ({
+                                            ...prev,
+                                            [q.no]: String(maxBobot),
+                                          }));
+                                          return;
+                                        }
+                                        setEssayScoreInputs((prev) => ({
+                                          ...prev,
+                                          [q.no]: val,
+                                        }));
+                                      }
+                                    }}
+                                    onBlur={() => {
+                                      const cleaned = currentRawStr.replace(',', '.').trim();
+                                      const num = cleaned === '' ? 0 : Number(cleaned);
+                                      const clamped = Number.isFinite(num)
+                                        ? Math.round(Math.min(maxBobot, Math.max(0, num)) * 100) /
+                                          100
+                                        : 0;
+                                      setEssayScoreInputs((prev) => ({
+                                        ...prev,
+                                        [q.no]: String(clamped),
+                                      }));
+                                    }}
+                                    className="w-16 px-2 py-1 text-sm font-mono font-bold text-center border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600 tabular-nums"
+                                  />
+                                </div>
+                                <div className="flex flex-wrap items-center justify-end gap-1">
+                                  {quickButtons.map((scoreOpt) => {
+                                    const isPicked =
+                                      currentRawStr.trim() !== '' &&
+                                      Number.isFinite(currentNumVal) &&
+                                      currentNumVal === scoreOpt;
+                                    return (
+                                      <button
+                                        key={scoreOpt}
+                                        type="button"
+                                        onClick={() =>
+                                          setEssayScoreInputs((prev) => ({
+                                            ...prev,
+                                            [q.no]: String(scoreOpt),
+                                          }))
+                                        }
+                                        className={`w-7 h-7 rounded-md text-xs font-mono font-bold border transition-colors cursor-pointer ${
+                                          isPicked
+                                            ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
+                                            : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50 hover:border-blue-400'
+                                        }`}
+                                        title={`Isi skor ${scoreOpt}`}
+                                      >
+                                        {scoreOpt}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               </div>
                             </div>
 
@@ -2114,11 +2346,28 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                       <span className="text-xs text-slate-600">
                         Total Skor Uraian Saat Ini:{' '}
                         <strong className="font-mono text-sm text-slate-900 tabular-nums">
-                          {Object.values(essayScoreInputs).reduce((a, b) => a + b, 0)} /{' '}
-                          {db.pengaturan.bobot_uraian * 5} Poin
+                          {Math.round(
+                            Object.values(
+                              parseEssayScoreInputs(
+                                essayScoreInputs,
+                                db.pengaturan.bobot_uraian,
+                                db.bank_soal.filter((q) => q.tipe === 'URAIAN').map((q) => q.no)
+                              )
+                            ).reduce((a, b) => a + b, 0) * 100
+                          ) / 100}{' '}
+                          / {db.pengaturan.bobot_uraian * 5} Poin
                         </strong>
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleExportNilaiExcel(essayClassFilter)}
+                          className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer"
+                          title="Unduh Rekap Nilai Excel untuk kelas yang sedang diperiksa"
+                        >
+                          <Download className="w-4 h-4" />
+                          Unduh Nilai {essayClassFilter === 'ALL' ? 'Semua' : essayClassFilter}
+                        </button>
                         <button
                           type="submit"
                           className="px-5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl flex items-center gap-2 cursor-pointer"
@@ -2131,21 +2380,8 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                const fresh = loadDatabase();
-                                const updatedNilai = calculateStudentScoreServerSide(
-                                  fresh,
-                                  selectedStudentForEssay,
-                                  essayScoreInputs
-                                );
-                                updatedNilai.status_uraian = 'SUDAH';
-                                fresh.nilai[selectedStudentForEssay] = updatedNilai;
-                                saveDatabase(fresh);
-                                setDb(fresh);
                                 const nextStudent = essayFilteredStudents[currentEssayIdx + 1];
-                                setSelectedStudentForEssay(nextStudent.nis);
-                                showToast(
-                                  `Skor ${selectedEssayStudent.nama} disimpan (Nilai: ${updatedNilai.nilai_akhir}). Lanjut ke ${nextStudent.nama}.`
-                                );
+                                commitEssayGrades(selectedStudentForEssay, nextStudent.nis);
                               }}
                               className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer"
                             >
@@ -2166,13 +2402,133 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
           );
         })()}
 
-        {/* ===================== TAB 4: REKAP NILAI & ANALISIS BUTIR SOAL ===================== */}
+        {/* ===================== TAB 4: REKAP NILAI PER KELAS & ANALISIS BUTIR SOAL ===================== */}
         {activeTab === 'SCORES_ANALYTICS' && (
           <div className="space-y-6">
+            {/* Per-Class Download & Filter Card */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Download &amp; Filter Hasil Nilai Siswa Per Kelas
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Pilih kelas untuk melihat rekap nilai atau klik ikon unduh pada tiap kelas untuk langsung mengunduh file Excel (.xls).
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleExportNilaiExcel(selectedScoreClassFilter)}
+                    className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    Unduh Excel{' '}
+                    {selectedScoreClassFilter === 'ALL'
+                      ? '(Semua Kelas)'
+                      : `(${selectedScoreClassFilter})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportNilaiCsv(selectedScoreClassFilter)}
+                    className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    Unduh CSV{' '}
+                    {selectedScoreClassFilter === 'ALL'
+                      ? '(Semua)'
+                      : `(${selectedScoreClassFilter})`}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-2">
+                <div
+                  className={`rounded-xl border transition-all flex items-center justify-between gap-1.5 p-2 ${
+                    selectedScoreClassFilter === 'ALL'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedScoreClassFilter('ALL')}
+                    className="text-left min-w-0 flex-1 cursor-pointer"
+                  >
+                    <div className="text-xs font-bold truncate">Semua Kelas</div>
+                    <div
+                      className={`text-[10px] font-mono tabular-nums ${
+                        selectedScoreClassFilter === 'ALL' ? 'text-slate-300' : 'text-slate-500'
+                      }`}
+                    >
+                      {db.siswa.filter((s) => !s.nis.startsWith('SIM')).length} Peserta
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportNilaiExcel('ALL')}
+                    className={`p-1.5 rounded-lg shrink-0 cursor-pointer ${
+                      selectedScoreClassFilter === 'ALL'
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                    }`}
+                    title="Unduh Excel Semua Kelas"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {essayClassSummaries.map((cls) => {
+                  const isActive = selectedScoreClassFilter === cls.kelas;
+                  const displayLabel =
+                    cls.kelas === 'GURU-INFORMATIKA' ? 'GURU (Uji)' : cls.kelas;
+                  return (
+                    <div
+                      key={cls.kelas}
+                      className={`rounded-xl border transition-all flex items-center justify-between gap-1.5 p-2 ${
+                        isActive
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedScoreClassFilter(cls.kelas)}
+                        className="text-left min-w-0 flex-1 cursor-pointer"
+                      >
+                        <div className="text-xs font-bold truncate">{displayLabel}</div>
+                        <div
+                          className={`text-[10px] font-mono tabular-nums ${
+                            isActive ? 'text-slate-300' : 'text-slate-500'
+                          }`}
+                        >
+                          {cls.total} Siswa
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportNilaiExcel(cls.kelas)}
+                        className={`p-1.5 rounded-lg shrink-0 cursor-pointer ${
+                          isActive
+                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                            : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                        }`}
+                        title={`Unduh Excel Nilai Kelas ${cls.kelas}`}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Summary Statistics Strip */}
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
               <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <span className="text-xs text-slate-500 block">Rata-Rata Nilai Kelas</span>
+                <span className="text-xs text-slate-500 block">
+                  Rata-Rata ({selectedScoreClassFilter === 'ALL' ? 'Semua Kelas' : selectedScoreClassFilter})
+                </span>
                 <span className="text-2xl font-mono font-bold text-slate-900 tabular-nums mt-1 block">
                   {scoreStats.avg}
                 </span>
@@ -2189,29 +2545,42 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                   {scoreStats.min}
                 </span>
               </div>
-              <div className="bg-white border border-slate-200 rounded-xl p-5 flex items-center justify-between">
-                <div>
-                  <span className="text-xs text-slate-500 block">Ekspor Rekap Nilai</span>
-                  <span className="text-xs font-semibold text-slate-800 mt-1 block">
-                    Format CSV / Excel
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleExportNilaiCsv}
-                  className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5"
-                >
-                  <Download className="w-4 h-4" />
-                  Unduh CSV
-                </button>
+              <div className="bg-white border border-slate-200 rounded-xl p-5">
+                <span className="text-xs text-slate-500 block">Uraian Sudah Dinilai</span>
+                <span className="text-2xl font-mono font-bold text-blue-700 tabular-nums mt-1 block">
+                  {scoreStats.gradedCount} / {allScoresList.length}
+                </span>
               </div>
             </div>
 
             {/* Student Grade Recap Table */}
             <div className="bg-white border border-slate-200 rounded-xl p-6">
-              <h2 className="text-base font-bold text-slate-900 mb-4">
-                Rekap Nilai Per Siswa & Rincian Skor Tiap Tipe Soal
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Rekap Nilai{' '}
+                    {selectedScoreClassFilter === 'ALL'
+                      ? 'Semua Kelas'
+                      : `Kelas ${selectedScoreClassFilter}`}{' '}
+                    &amp; Rincian Skor Tiap Tipe Soal
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Menampilkan {allScoresList.length} peserta didik.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={scoreSearchQuery}
+                      onChange={(e) => setScoreSearchQuery(e.target.value)}
+                      placeholder="Cari nama / NIS..."
+                      className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+                </div>
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
