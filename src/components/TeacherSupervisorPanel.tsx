@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -41,6 +41,8 @@ import {
   checkGasWebAppStatus,
   DEFAULT_GAS_WEBAPP_URL,
   evaluateSingleQuestionServerSide,
+  flushPendingEssayGradesToSpreadsheet,
+  getPendingEssaySyncCount,
   loadDatabase,
   PenggunaRecord,
   pullRealtimeMonitorFromSpreadsheet,
@@ -48,6 +50,7 @@ import {
   resetDatabaseToDefault,
   resetStudentExamData,
   saveDatabase,
+  saveEssayGradeToSpreadsheet,
   SesiRecord,
   simpleSha256Simulation,
   SiswaRecord,
@@ -113,6 +116,15 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
     return initial?.nis || loadDatabase().siswa[0]?.nis || '10001';
   });
   const [essayScoreInputs, setEssayScoreInputs] = useState<Record<number, string>>({});
+  const hasUnsavedEssayEditRef = useRef<boolean>(false);
+  const [isSavingEssay, setIsSavingEssay] = useState<boolean>(false);
+  const [pendingEssayCount, setPendingEssayCount] = useState<number>(() =>
+    getPendingEssaySyncCount()
+  );
+  const [isFlushingPendingEssays, setIsFlushingPendingEssays] = useState<boolean>(false);
+  const [essaySyncStatusMap, setEssaySyncStatusMap] = useState<
+    Record<string, { state: 'SAVING' | 'SAVED' | 'PENDING'; time?: string }>
+  >({});
   const [selectedScoreClassFilter, setSelectedScoreClassFilter] = useState<string>('ALL');
   const [scoreSearchQuery, setScoreSearchQuery] = useState<string>('');
   const [gasStatusText, setGasStatusText] = useState<string>(
@@ -150,6 +162,7 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
       saveDatabase(fresh, false);
     }
     setDb({ ...fresh });
+    setPendingEssayCount(getPendingEssaySyncCount());
     setLastRefreshed(
       new Date().toLocaleTimeString('id-ID', {
         hour: '2-digit',
@@ -292,18 +305,93 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
     }
   }, [essayFilteredStudents, selectedStudentForEssay]);
 
-  // Load selected student's existing essay scores ONLY when switching student (never overwrite while teacher is typing!)
-  useEffect(() => {
-    const fresh = loadDatabase();
-    const existingNilai = fresh.nilai[selectedStudentForEssay];
-    const essayQs = fresh.bank_soal.filter((q) => q.tipe === 'URAIAN');
+  const buildEssayScoreInputMap = (
+    existingNilai: SpreadsheetDatabase['nilai'][string] | undefined,
+    essayQs: QuestionFull[],
+    maxBobot: number
+  ): Record<number, string> => {
     const initialMap: Record<number, string> = {};
+    const perSoal = existingNilai?.skor_uraian_per_soal || {};
+    const hasPerSoal = essayQs.some(
+      (q) => typeof perSoal[q.no] === 'number' && !Number.isNaN(perSoal[q.no])
+    );
+
+    if (hasPerSoal) {
+      essayQs.forEach((q) => {
+        const saved = perSoal[q.no];
+        initialMap[q.no] = typeof saved === 'number' && !Number.isNaN(saved) ? String(saved) : '0';
+      });
+      return initialMap;
+    }
+
+    // Fallback when total skor_uraian came from Google Spreadsheet without per-question rincian_uraian
+    const totalFromSheet = Number(existingNilai?.skor_uraian || 0);
+    if (
+      essayQs.length > 0 &&
+      (existingNilai?.status_uraian === 'SUDAH' || totalFromSheet > 0) &&
+      totalFromSheet > 0
+    ) {
+      const clampedTotal = Math.min(maxBobot * essayQs.length, Math.max(0, totalFromSheet));
+      if (Number.isInteger(clampedTotal)) {
+        const base = Math.min(maxBobot, Math.floor(clampedTotal / essayQs.length));
+        let remainder = clampedTotal - base * essayQs.length;
+        essayQs.forEach((q) => {
+          const add = remainder > 0 && base < maxBobot ? Math.min(maxBobot - base, 1) : 0;
+          remainder -= add;
+          initialMap[q.no] = String(base + add);
+        });
+      } else {
+        let remaining = Math.round(clampedTotal * 100) / 100;
+        essayQs.forEach((q, i) => {
+          const slotsLeft = essayQs.length - i;
+          const share =
+            slotsLeft === 1
+              ? Math.min(maxBobot, Math.max(0, Math.round(remaining * 100) / 100))
+              : Math.min(maxBobot, Math.max(0, Math.round((remaining / slotsLeft) * 100) / 100));
+          remaining = Math.round((remaining - share) * 100) / 100;
+          initialMap[q.no] = String(share);
+        });
+      }
+      return initialMap;
+    }
+
     essayQs.forEach((q) => {
-      const saved = existingNilai?.skor_uraian_per_soal?.[q.no];
-      initialMap[q.no] = typeof saved === 'number' && !Number.isNaN(saved) ? String(saved) : '0';
+      initialMap[q.no] = '0';
     });
-    setEssayScoreInputs(initialMap);
+    return initialMap;
+  };
+
+  // Reset dirty flag & load selected student's saved essay scores whenever switching student
+  useEffect(() => {
+    hasUnsavedEssayEditRef.current = false;
+    const fresh = loadDatabase();
+    const essayQs = fresh.bank_soal.filter((q) => q.tipe === 'URAIAN');
+    setEssayScoreInputs(
+      buildEssayScoreInputMap(
+        fresh.nilai[selectedStudentForEssay],
+        essayQs,
+        fresh.pengaturan.bobot_uraian
+      )
+    );
   }, [selectedStudentForEssay]);
+
+  // Also hydrate inputs live when Google Spreadsheet pull brings in essay grades for the active student
+  // (never overwrites while teacher has unsaved edits in progress)
+  const activeStudentNilai = db.nilai[selectedStudentForEssay];
+  const activeStudentNilaiKey = activeStudentNilai
+    ? `${activeStudentNilai.status_uraian}|${activeStudentNilai.skor_uraian}|${
+        activeStudentNilai.waktu_dinilai || ''
+      }|${JSON.stringify(activeStudentNilai.skor_uraian_per_soal || {})}`
+    : '';
+
+  useEffect(() => {
+    if (!selectedStudentForEssay || hasUnsavedEssayEditRef.current) return;
+    if (!activeStudentNilai) return;
+    const essayQs = db.bank_soal.filter((q) => q.tipe === 'URAIAN');
+    setEssayScoreInputs(
+      buildEssayScoreInputMap(activeStudentNilai, essayQs, db.pengaturan.bobot_uraian)
+    );
+  }, [selectedStudentForEssay, activeStudentNilaiKey]);
 
   // Filtered students list sorted so active/submitted students appear at the top in real-time
   const visibleStudents = useMemo(() => {
@@ -509,8 +597,37 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
     return parsed;
   };
 
-  const commitEssayGrades = (targetNis: string, nextNisAfterSave?: string) => {
-    if (!targetNis) return;
+  const handleRetryPendingEssays = async () => {
+    if (isFlushingPendingEssays) return;
+    setIsFlushingPendingEssays(true);
+    try {
+      const flushed = await flushPendingEssayGradesToSpreadsheet();
+      const remaining = getPendingEssaySyncCount();
+      setPendingEssayCount(remaining);
+      if (flushed > 0) {
+        const nowStr = new Date().toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        setLastSheetSyncTime(nowStr);
+        showToast(
+          `${flushed} nilai uraian berhasil dikirim ulang ke Google Spreadsheet.${
+            remaining > 0 ? ` Sisa antrean: ${remaining}.` : ''
+          }`
+        );
+      } else if (remaining > 0) {
+        showToast(
+          `Masih ada ${remaining} nilai menunggu koneksi ke Google Spreadsheet. Coba lagi beberapa saat.`
+        );
+      }
+    } finally {
+      setIsFlushingPendingEssays(false);
+    }
+  };
+
+  const commitEssayGrades = async (targetNis: string, nextNisAfterSave?: string) => {
+    if (!targetNis || isSavingEssay) return;
     const fresh = loadDatabase();
     const essayNos = fresh.bank_soal
       .filter((q) => q.tipe === 'URAIAN')
@@ -521,37 +638,75 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
       essayNos
     );
 
+    const graderName = staff.nama_lengkap || staff.username || 'GURU';
     const updatedNilai = calculateStudentScoreServerSide(fresh, targetNis, numericScores);
     updatedNilai.status_uraian = 'SUDAH';
+    updatedNilai.dinilai_oleh = graderName;
+    updatedNilai.waktu_dinilai = new Date().toISOString();
     fresh.nilai[targetNis] = updatedNilai;
     saveDatabase(fresh);
     setDb({ ...fresh });
+    hasUnsavedEssayEditRef.current = false;
 
-    const targetStudent = fresh.siswa.find((s) => s.nis === targetNis);
-    if (nextNisAfterSave) {
-      const nextStudent = fresh.siswa.find((s) => s.nis === nextNisAfterSave);
-      setSelectedStudentForEssay(nextNisAfterSave);
-      showToast(
-        `Skor uraian ${targetStudent?.nama || targetNis} tersimpan (Nilai Akhir: ${updatedNilai.nilai_akhir}). Lanjut ke ${nextStudent?.nama || nextNisAfterSave}.`
-      );
-    } else {
+    if (!nextNisAfterSave) {
       const normalizedInputs: Record<number, string> = {};
       essayNos.forEach((no) => {
         normalizedInputs[no] = String(numericScores[no]);
       });
       setEssayScoreInputs(normalizedInputs);
-      showToast(
-        `Skor uraian ${targetStudent?.nama || targetNis} tersimpan! Nilai Akhir: ${updatedNilai.nilai_akhir} (tersinkron ke Spreadsheet).`
-      );
     }
 
-    // Sync updated essay score & final score to Google Spreadsheet in background
-    void syncAllWithGoogleSpreadsheet();
+    setIsSavingEssay(true);
+    setEssaySyncStatusMap((prev) => ({
+      ...prev,
+      [targetNis]: { state: 'SAVING' },
+    }));
+
+    const targetStudent = fresh.siswa.find((s) => s.nis === targetNis);
+    try {
+      // Atomic single-row upsert directly to Sheet "Nilai" under Apps Script LockService.
+      // Safe for 6 concurrent teachers across separate devices — never wipes other students' grades.
+      const syncRes = await saveEssayGradeToSpreadsheet(updatedNilai, {
+        gradedBy: graderName,
+        studentStatus: fresh.sesi[targetNis]?.status,
+      });
+
+      setPendingEssayCount(getPendingEssaySyncCount());
+      setEssaySyncStatusMap((prev) => ({
+        ...prev,
+        [targetNis]: {
+          state: syncRes.ok ? 'SAVED' : 'PENDING',
+          time: syncRes.syncedAt,
+        },
+      }));
+
+      if (syncRes.ok) {
+        setLastSheetSyncTime(syncRes.syncedAt);
+      }
+
+      if (nextNisAfterSave) {
+        const nextStudent = fresh.siswa.find((s) => s.nis === nextNisAfterSave);
+        setSelectedStudentForEssay(nextNisAfterSave);
+        showToast(
+          syncRes.ok
+            ? `Nilai ${targetStudent?.nama || targetNis} (${updatedNilai.nilai_akhir}) tersimpan langsung di Spreadsheet. Lanjut ke ${nextStudent?.nama || nextNisAfterSave}.`
+            : `Nilai ${targetStudent?.nama || targetNis} tersimpan di perangkat (menunggu sinkron Spreadsheet). Lanjut ke ${nextStudent?.nama || nextNisAfterSave}.`
+        );
+      } else {
+        showToast(
+          syncRes.ok
+            ? `Nilai uraian ${targetStudent?.nama || targetNis} (Nilai Akhir: ${updatedNilai.nilai_akhir}) tersimpan langsung ke Google Spreadsheet.`
+            : `Nilai uraian ${targetStudent?.nama || targetNis} tersimpan di perangkat, sedang menunggu sinkron ulang ke Google Spreadsheet.`
+        );
+      }
+    } finally {
+      setIsSavingEssay(false);
+    }
   };
 
   const handleSaveEssayGrades = (e: React.FormEvent) => {
     e.preventDefault();
-    commitEssayGrades(selectedStudentForEssay);
+    void commitEssayGrades(selectedStudentForEssay);
   };
 
   // ===================== PER-CLASS EXCEL & CSV EXPORT HANDLERS =====================
@@ -1949,6 +2104,24 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                         {totalAnsweredAll}
                       </strong>
                     </span>
+                    {pendingEssayCount > 0 && (
+                      <>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          type="button"
+                          disabled={isFlushingPendingEssays}
+                          onClick={() => void handleRetryPendingEssays()}
+                          className="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <RefreshCw
+                            className={`w-3 h-3 ${isFlushingPendingEssays ? 'animate-spin' : ''}`}
+                          />
+                          {isFlushingPendingEssays
+                            ? 'Mengirim ke Spreadsheet...'
+                            : `${pendingEssayCount} Antrean Spreadsheet (Kirim Ulang)`}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -2138,8 +2311,13 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                                 {nilai?.status_uraian === 'SUDAH' ? '✓ Dinilai' : 'Belum'}
                               </span>
                               {nilai && (
-                                <span className="font-mono text-xs font-bold text-slate-900 tabular-nums">
+                                <span className="font-mono text-xs font-bold text-slate-900 tabular-nums block">
                                   {nilai.nilai_akhir}
+                                </span>
+                              )}
+                              {nilai?.status_uraian === 'SUDAH' && (
+                                <span className="font-mono text-[10px] text-emerald-700 tabular-nums block">
+                                  Uraian: {nilai.skor_uraian}
                                 </span>
                               )}
                             </div>
@@ -2169,6 +2347,58 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                         <h2 className="text-lg font-bold text-slate-900 mt-1">
                           Jawaban Uraian — {selectedEssayStudent.nama} ({selectedEssayStudent.nis})
                         </h2>
+                        {(() => {
+                          const syncEntry = essaySyncStatusMap[selectedEssayStudent.nis];
+                          const savedNilai = db.nilai[selectedEssayStudent.nis];
+                          if (syncEntry?.state === 'SAVING') {
+                            return (
+                              <div className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700">
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                Menyimpan langsung ke Sheet Nilai Google Spreadsheet...
+                              </div>
+                            );
+                          }
+                          if (syncEntry?.state === 'PENDING') {
+                            return (
+                              <div className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-700">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                Tersimpan di perangkat, menunggu sinkron otomatis ke Spreadsheet
+                              </div>
+                            );
+                          }
+                          if (syncEntry?.state === 'SAVED' || savedNilai?.status_uraian === 'SUDAH') {
+                            const hasBreakdown =
+                              Object.keys(savedNilai?.skor_uraian_per_soal || {}).length > 0;
+                            return (
+                              <div className="mt-1.5 space-y-0.5">
+                                <div className="inline-flex flex-wrap items-center gap-2 text-[11px] font-semibold text-emerald-700">
+                                  <span className="inline-flex items-center gap-1">
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    Tersimpan di Google Spreadsheet
+                                    {syncEntry?.time ? ` (${syncEntry.time})` : ''}
+                                  </span>
+                                  {savedNilai && (
+                                    <span className="font-mono text-slate-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded tabular-nums">
+                                      Uraian: {savedNilai.skor_uraian}/{db.pengaturan.bobot_uraian * 5} · Akhir:{' '}
+                                      {savedNilai.nilai_akhir}
+                                    </span>
+                                  )}
+                                  {savedNilai?.dinilai_oleh && (
+                                    <span className="text-slate-500 font-normal">
+                                      · Penilai: {savedNilai.dinilai_oleh}
+                                    </span>
+                                  )}
+                                </div>
+                                {!hasBreakdown && (savedNilai?.skor_uraian ?? 0) > 0 && (
+                                  <p className="text-[11px] text-slate-500">
+                                    Total skor uraian ({savedNilai?.skor_uraian}) dimuat dari Spreadsheet; kolom per soal diisi merata dan dapat disesuaikan lalu disimpan ulang.
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          }
+                          return null;
+                        })()}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -2176,7 +2406,7 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                           <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
                             <button
                               type="button"
-                              disabled={currentEssayIdx <= 0}
+                              disabled={currentEssayIdx <= 0 || isSavingEssay}
                               onClick={() =>
                                 setSelectedStudentForEssay(
                                   essayFilteredStudents[currentEssayIdx - 1].nis
@@ -2193,7 +2423,9 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                             </span>
                             <button
                               type="button"
-                              disabled={currentEssayIdx >= essayFilteredStudents.length - 1}
+                              disabled={
+                                currentEssayIdx >= essayFilteredStudents.length - 1 || isSavingEssay
+                              }
                               onClick={() =>
                                 setSelectedStudentForEssay(
                                   essayFilteredStudents[currentEssayIdx + 1].nis
@@ -2209,10 +2441,17 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                         )}
                         <button
                           type="submit"
-                          className="px-4 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl flex items-center gap-2 cursor-pointer"
+                          disabled={isSavingEssay}
+                          className="px-4 py-2.5 bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 text-white text-xs font-semibold rounded-xl flex items-center gap-2 cursor-pointer"
                         >
-                          <Save className="w-4 h-4" />
-                          Simpan Skor & Hitung Ulang
+                          {isSavingEssay ? (
+                            <RefreshCw className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Save className="w-4 h-4" />
+                          )}
+                          {isSavingEssay
+                            ? 'Menyimpan ke Spreadsheet...'
+                            : 'Simpan ke Spreadsheet'}
                         </button>
                       </div>
                     </div>
@@ -2257,6 +2496,7 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                                     onChange={(e) => {
                                       const val = e.target.value;
                                       if (val === '' || /^\d{0,2}([.,]\d{0,2})?$/.test(val)) {
+                                        hasUnsavedEssayEditRef.current = true;
                                         const numericCheck = Number(val.replace(',', '.'));
                                         if (val !== '' && numericCheck > maxBobot) {
                                           setEssayScoreInputs((prev) => ({
@@ -2296,12 +2536,13 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                                       <button
                                         key={scoreOpt}
                                         type="button"
-                                        onClick={() =>
+                                        onClick={() => {
+                                          hasUnsavedEssayEditRef.current = true;
                                           setEssayScoreInputs((prev) => ({
                                             ...prev,
                                             [q.no]: String(scoreOpt),
-                                          }))
-                                        }
+                                          }));
+                                        }}
                                         className={`w-7 h-7 rounded-md text-xs font-mono font-bold border transition-colors cursor-pointer ${
                                           isPicked
                                             ? 'bg-blue-700 text-white border-blue-700 shadow-2xs'
@@ -2370,22 +2611,30 @@ export const TeacherSupervisorPanel: React.FC<TeacherSupervisorPanelProps> = ({
                         </button>
                         <button
                           type="submit"
-                          className="px-5 py-2.5 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-xl flex items-center gap-2 cursor-pointer"
+                          disabled={isSavingEssay}
+                          className="px-5 py-2.5 bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 text-white text-xs font-semibold rounded-xl flex items-center gap-2 cursor-pointer"
                         >
-                          <Save className="w-4 h-4" />
-                          Simpan Skor & Hitung Ulang Nilai Akhir
+                          {isSavingEssay ? (
+                            <RefreshCw className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Save className="w-4 h-4" />
+                          )}
+                          {isSavingEssay
+                            ? 'Menyimpan ke Spreadsheet...'
+                            : 'Simpan Skor & Kirim ke Spreadsheet'}
                         </button>
                         {currentEssayIdx >= 0 &&
                           currentEssayIdx < essayFilteredStudents.length - 1 && (
                             <button
                               type="button"
+                              disabled={isSavingEssay}
                               onClick={() => {
                                 const nextStudent = essayFilteredStudents[currentEssayIdx + 1];
-                                commitEssayGrades(selectedStudentForEssay, nextStudent.nis);
+                                void commitEssayGrades(selectedStudentForEssay, nextStudent.nis);
                               }}
-                              className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer"
+                              className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 disabled:bg-emerald-400 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer"
                             >
-                              Simpan &amp; Siswa Berikutnya
+                              {isSavingEssay ? 'Menyimpan...' : 'Simpan & Siswa Berikutnya'}
                               <ChevronRight className="w-4 h-4" />
                             </button>
                           )}

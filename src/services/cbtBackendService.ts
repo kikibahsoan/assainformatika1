@@ -100,6 +100,8 @@ export interface NilaiRecord {
   jumlah_pelanggaran: number;
   durasi_menit: number;
   waktu_selesai: string;
+  dinilai_oleh?: string;
+  waktu_dinilai?: string;
 }
 
 export interface PenggunaRecord {
@@ -512,6 +514,9 @@ export function calculateStudentScoreServerSide(
 
   let maxTotalBobot = 0;
 
+  const hasPerSoalScores = Object.keys(essayScoresMap).length > 0;
+  let maxEssayBobot = 0;
+
   db.bank_soal.forEach((q) => {
     const ansObj = studentAnswers[q.no];
     const rawAns = ansObj?.jawaban;
@@ -529,6 +534,7 @@ export function calculateStudentScoreServerSide(
     maxTotalBobot += bobotSoal;
 
     if (q.tipe === 'URAIAN') {
+      maxEssayBobot += bobotSoal;
       const manualScore = essayScoresMap[q.no];
       if (typeof manualScore === 'number') {
         skor_uraian += Math.min(bobotSoal, Math.max(0, manualScore));
@@ -541,6 +547,17 @@ export function calculateStudentScoreServerSide(
       else if (q.tipe === 'ISIAN') skor_isian += s;
     }
   });
+
+  // Preserve total skor_uraian loaded from Google Spreadsheet when per-question rincian_uraian is empty
+  if (
+    !hasPerSoalScores &&
+    (prevNilai?.status_uraian === 'SUDAH' || Number(prevNilai?.skor_uraian || 0) > 0)
+  ) {
+    skor_uraian = Math.min(
+      maxEssayBobot > 0 ? maxEssayBobot : 35,
+      Math.max(0, Number(prevNilai?.skor_uraian || 0))
+    );
+  }
 
   const essayQuestions = db.bank_soal.filter((q) => q.tipe === 'URAIAN');
   const allEssaysGraded =
@@ -571,10 +588,14 @@ export function calculateStudentScoreServerSide(
     skor_uraian_per_soal: essayScoresMap,
     nilai_akhir,
     status_uraian:
-      prevNilai?.status_uraian === 'SUDAH' || allEssaysGraded ? 'SUDAH' : 'BELUM',
+      prevNilai?.status_uraian === 'SUDAH' || allEssaysGraded || skor_uraian > 0
+        ? 'SUDAH'
+        : 'BELUM',
     jumlah_pelanggaran: session?.jumlah_pelanggaran || 0,
     durasi_menit,
     waktu_selesai: prevNilai?.waktu_selesai || new Date().toISOString(),
+    dinilai_oleh: prevNilai?.dinilai_oleh,
+    waktu_dinilai: prevNilai?.waktu_dinilai,
   };
 }
 
@@ -1055,10 +1076,305 @@ export function mergeRemoteMonitorData(
     });
   }
 
+  // 4. Merge remote Nilai (so all 6 teachers on different devices see each other's essay grades in real-time)
+  const pendingEssayQueue = readPendingEssayQueue();
+  const remoteNilaiList: any[] = Array.isArray(remote.nilai)
+    ? remote.nilai
+    : remote.nilai && typeof remote.nilai === 'object'
+    ? Object.values(remote.nilai)
+    : [];
+
+  remoteNilaiList.forEach((rVal: any) => {
+    const isArr = Array.isArray(rVal);
+    const nis = String(isArr ? rVal[0] : rVal?.nis || rVal?.NIS || '').trim();
+    if (!nis) return;
+
+    // Do not overwrite an in-flight local essay grade waiting to flush to Spreadsheet
+    if (pendingEssayQueue[nis]) {
+      return;
+    }
+
+    const resetTs = getStudentResetTimestamp(nis);
+    const remoteGradedAt = String(
+      isArr ? rVal[12] || '' : rVal?.waktu_dinilai || rVal?.waktu_selesai || ''
+    );
+    const remoteGradedTs = remoteGradedAt ? new Date(remoteGradedAt).getTime() || 0 : 0;
+    if (resetTs > 0 && remoteGradedTs > 0 && remoteGradedTs <= resetTs + 1500) {
+      return;
+    }
+
+    const remoteSkorUraian = Number(isArr ? rVal[7] : rVal?.skor_uraian || 0);
+    const rawRemoteStatus = String(isArr ? rVal[9] : rVal?.status_uraian || 'BELUM')
+      .trim()
+      .toUpperCase();
+    const remoteStatus: 'SUDAH' | 'BELUM' =
+      rawRemoteStatus === 'SUDAH' || remoteSkorUraian > 0 ? 'SUDAH' : 'BELUM';
+
+    const remotePg = Number(isArr ? rVal[3] : rVal?.skor_pg ?? 0);
+    const remotePgk = Number(isArr ? rVal[4] : rVal?.skor_pgk ?? 0);
+    const remoteJodoh = Number(isArr ? rVal[5] : rVal?.skor_menjodohkan ?? 0);
+    const remoteIsian = Number(isArr ? rVal[6] : rVal?.skor_isian ?? 0);
+    const rawRemoteFinal = Number(isArr ? rVal[8] : rVal?.nilai_akhir || 0);
+    const remoteNilaiAkhir =
+      rawRemoteFinal > 0
+        ? Math.round(rawRemoteFinal * 100) / 100
+        : Math.round((remotePg + remotePgk + remoteJodoh + remoteIsian + remoteSkorUraian) * 100) /
+          100;
+    const remoteDinilaiOleh =
+      String(isArr ? rVal[11] || '' : rVal?.dinilai_oleh || '').trim() || undefined;
+
+    let remotePerSoal: Record<number, number> = {};
+    const rawPerSoal = isArr ? rVal[10] : rVal?.skor_uraian_per_soal ?? rVal?.rincian_uraian;
+    if (rawPerSoal && typeof rawPerSoal === 'string' && rawPerSoal.trim().startsWith('{')) {
+      try {
+        const parsedMap = JSON.parse(rawPerSoal) as Record<string, unknown>;
+        Object.entries(parsedMap).forEach(([k, v]) => {
+          const qNo = Number(k);
+          const num = Number(v);
+          if (!Number.isNaN(qNo) && Number.isFinite(num)) {
+            remotePerSoal[qNo] = num;
+          }
+        });
+      } catch {
+        // ignore malformed JSON
+      }
+    } else if (rawPerSoal && typeof rawPerSoal === 'object') {
+      Object.entries(rawPerSoal).forEach(([k, v]) => {
+        const qNo = Number(k);
+        const num = Number(v);
+        if (!Number.isNaN(qNo) && Number.isFinite(num)) {
+          remotePerSoal[qNo] = num;
+        }
+      });
+    }
+
+    const localNilai = db.nilai[nis];
+    const localGradedTs = localNilai?.waktu_dinilai
+      ? new Date(localNilai.waktu_dinilai).getTime() || 0
+      : 0;
+    const localPerSoalCount = Object.keys(localNilai?.skor_uraian_per_soal || {}).length;
+    const remotePerSoalCount = Object.keys(remotePerSoal).length;
+
+    // Never downgrade a locally graded student to BELUM; always adopt Spreadsheet SUDAH grades
+    // when local is missing/BELUM, or Spreadsheet has newer/updated score or per-question breakdown.
+    const shouldAdoptRemote =
+      !localNilai ||
+      (remoteStatus === 'SUDAH' &&
+        (localNilai.status_uraian !== 'SUDAH' ||
+          remoteGradedTs > localGradedTs ||
+          remotePerSoalCount > localPerSoalCount ||
+          ((remoteGradedTs === 0 || remoteGradedTs >= localGradedTs) &&
+            (remoteSkorUraian !== localNilai.skor_uraian ||
+              remoteNilaiAkhir !== localNilai.nilai_akhir ||
+              Boolean(remoteDinilaiOleh && remoteDinilaiOleh !== localNilai.dinilai_oleh)))));
+
+    if (shouldAdoptRemote) {
+      const st = db.siswa.find((s) => s.nis === nis);
+      const mergedPerSoal =
+        remotePerSoalCount > 0 ? remotePerSoal : localNilai?.skor_uraian_per_soal || {};
+      const nextNilai: NilaiRecord = {
+        nis,
+        nama: String((isArr ? rVal[1] : rVal?.nama) || localNilai?.nama || st?.nama || `Siswa ${nis}`),
+        kelas: String((isArr ? rVal[2] : rVal?.kelas) || localNilai?.kelas || st?.kelas || ''),
+        ruang: localNilai?.ruang || st?.ruang || st?.kelas || '',
+        skor_pg: Number.isFinite(remotePg) ? remotePg : localNilai?.skor_pg ?? 0,
+        skor_pgk: Number.isFinite(remotePgk) ? remotePgk : localNilai?.skor_pgk ?? 0,
+        skor_menjodohkan: Number.isFinite(remoteJodoh)
+          ? remoteJodoh
+          : localNilai?.skor_menjodohkan ?? 0,
+        skor_isian: Number.isFinite(remoteIsian) ? remoteIsian : localNilai?.skor_isian ?? 0,
+        skor_uraian: Math.round(remoteSkorUraian * 100) / 100,
+        skor_uraian_per_soal: mergedPerSoal,
+        nilai_akhir: remoteNilaiAkhir,
+        status_uraian: remoteStatus,
+        jumlah_pelanggaran: localNilai?.jumlah_pelanggaran ?? db.sesi[nis]?.jumlah_pelanggaran ?? 0,
+        durasi_menit: localNilai?.durasi_menit ?? 0,
+        waktu_selesai: localNilai?.waktu_selesai || remoteGradedAt || new Date().toISOString(),
+        dinilai_oleh: remoteDinilaiOleh || localNilai?.dinilai_oleh,
+        waktu_dinilai: remoteGradedAt || localNilai?.waktu_dinilai,
+      };
+
+      const isDifferent =
+        !localNilai ||
+        localNilai.status_uraian !== nextNilai.status_uraian ||
+        localNilai.skor_uraian !== nextNilai.skor_uraian ||
+        localNilai.nilai_akhir !== nextNilai.nilai_akhir ||
+        localNilai.dinilai_oleh !== nextNilai.dinilai_oleh ||
+        localNilai.waktu_dinilai !== nextNilai.waktu_dinilai ||
+        JSON.stringify(localNilai.skor_uraian_per_soal || {}) !==
+          JSON.stringify(nextNilai.skor_uraian_per_soal || {});
+
+      if (isDifferent) {
+        db.nilai[nis] = nextNilai;
+        changed = true;
+      }
+    }
+  });
+
   return changed;
 }
 
+// ===================== ATOMIC MULTI-DEVICE ESSAY GRADE SYNC TO SPREADSHEET =====================
+
+const PENDING_ESSAY_SYNC_KEY = 'ASSA_PENDING_ESSAY_SYNC_V1';
+
+interface PendingEssaySyncItem {
+  nilai: NilaiRecord;
+  gradedBy: string;
+  studentStatus?: SessionStatus;
+  queuedAt: number;
+}
+
+function readPendingEssayQueue(): Record<string, PendingEssaySyncItem> {
+  try {
+    const raw = localStorage.getItem(PENDING_ESSAY_SYNC_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, PendingEssaySyncItem>;
+  } catch {
+    return {};
+  }
+}
+
+function writePendingEssayQueue(queue: Record<string, PendingEssaySyncItem>): void {
+  try {
+    localStorage.setItem(PENDING_ESSAY_SYNC_KEY, JSON.stringify(queue));
+  } catch {
+    // ignore storage quota error
+  }
+}
+
+export function getPendingEssaySyncCount(): number {
+  return Object.keys(readPendingEssayQueue()).length;
+}
+
+export interface EssayGradeSyncResult {
+  ok: boolean;
+  syncedAt: string;
+  usedDedicatedEndpoint: boolean;
+  message: string;
+}
+
+/**
+ * Atomically upserts ONLY ONE student's graded Nilai row directly to Google Spreadsheet
+ * under Apps Script LockService. Safe for 6+ teachers grading concurrently on separate devices
+ * (never calls clearContents and never overwrites other students' grades).
+ */
+export async function saveEssayGradeToSpreadsheet(
+  nilaiRec: NilaiRecord,
+  options?: { gradedBy?: string; studentStatus?: SessionStatus }
+): Promise<EssayGradeSyncResult> {
+  const nowTime = new Date().toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const gradedBy = options?.gradedBy || nilaiRec.dinilai_oleh || 'GURU';
+  const payloadNilai: NilaiRecord = {
+    ...nilaiRec,
+    status_uraian: 'SUDAH',
+    dinilai_oleh: gradedBy,
+    waktu_dinilai: nilaiRec.waktu_dinilai || new Date().toISOString(),
+  };
+
+  // Queue locally first so unstable network never loses a teacher's grade
+  const queue = readPendingEssayQueue();
+  queue[payloadNilai.nis] = {
+    nilai: payloadNilai,
+    gradedBy,
+    studentStatus: options?.studentStatus,
+    queuedAt: Date.now(),
+  };
+  writePendingEssayQueue(queue);
+
+  try {
+    let usedDedicated = false;
+    await executeWithRetryAndJitter(async () => {
+      // 1. Try dedicated atomic essay-grade action (supported by updated Code.gs)
+      const dedicatedRes = await callGasWebApp('saveEssayGrade', {
+        nis: payloadNilai.nis,
+        nilai: payloadNilai,
+        graded_by: gradedBy,
+      });
+
+      if (dedicatedRes && dedicatedRes.ok && dedicatedRes.savedEssayGrade === true) {
+        usedDedicated = true;
+        return;
+      }
+
+      if (dedicatedRes && dedicatedRes.retry) {
+        throw new Error('Spreadsheet lock sibuk (saveEssayGrade)');
+      }
+
+      // 2. Fallback for currently deployed Code.gs:
+      //    handleSubmitExam atomically upserts ONLY this 1 student's row in Sheet "Nilai"
+      //    under LockService.getScriptLock(). Omit top-level body.nis when student is still active
+      //    so their Sesi status is not prematurely changed to SELESAI.
+      const submitPayload: Record<string, unknown> = {
+        nilai: payloadNilai,
+      };
+      if (options?.studentStatus === 'SELESAI') {
+        submitPayload.nis = payloadNilai.nis;
+      }
+
+      const submitRes = await callGasWebApp('submitExam', submitPayload);
+      if (!submitRes || !submitRes.ok || submitRes.retry) {
+        throw new Error(submitRes?.error || 'Gagal menulis baris Nilai ke Spreadsheet');
+      }
+    }, 5);
+
+    // Remove from pending queue once Google Spreadsheet confirms write
+    const latestQueue = readPendingEssayQueue();
+    if (latestQueue[payloadNilai.nis]?.queuedAt <= queue[payloadNilai.nis].queuedAt) {
+      delete latestQueue[payloadNilai.nis];
+      writePendingEssayQueue(latestQueue);
+    }
+
+    return {
+      ok: true,
+      syncedAt: nowTime,
+      usedDedicatedEndpoint: usedDedicated,
+      message: `Tersimpan langsung di Spreadsheet pada ${nowTime} (Nilai Akhir: ${payloadNilai.nilai_akhir}).`,
+    };
+  } catch {
+    return {
+      ok: false,
+      syncedAt: nowTime,
+      usedDedicatedEndpoint: false,
+      message: `Tersimpan di perangkat, menunggu koneksi ke Google Spreadsheet (akan dicoba ulang otomatis).`,
+    };
+  }
+}
+
+let isFlushingPendingEssays = false;
+
+export async function flushPendingEssayGradesToSpreadsheet(): Promise<number> {
+  if (isFlushingPendingEssays) return 0;
+  const queue = readPendingEssayQueue();
+  const items = Object.values(queue);
+  if (items.length === 0) return 0;
+
+  isFlushingPendingEssays = true;
+  let flushedCount = 0;
+  try {
+    for (const item of items) {
+      const res = await saveEssayGradeToSpreadsheet(item.nilai, {
+        gradedBy: item.gradedBy,
+        studentStatus: item.studentStatus,
+      });
+      if (res.ok) flushedCount++;
+    }
+  } finally {
+    isFlushingPendingEssays = false;
+  }
+  return flushedCount;
+}
+
 export async function pullRealtimeMonitorFromSpreadsheet(): Promise<boolean> {
+  // Flush any previously queued essay grades first so no teacher grade is ever stuck
+  if (getPendingEssaySyncCount() > 0) {
+    void flushPendingEssayGradesToSpreadsheet();
+  }
+
   const db = loadDatabase();
   const localChanged = syncLocalAnswerBuffersIntoDb(db);
   const res = await callGasWebApp('getRealtimeMonitorData', {});
@@ -1084,14 +1400,19 @@ export interface SpreadsheetSyncResult {
 }
 
 export async function syncAllWithGoogleSpreadsheet(): Promise<SpreadsheetSyncResult> {
-  const db = loadDatabase();
   const nowTime = new Date().toLocaleTimeString('id-ID', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
   });
 
-  // 1. Ensure all students with answers or active/completed sessions have calculated scores
+  // 1. Pull latest data from Google Spreadsheet first so multi-device teachers never overwrite each other
+  await pullRealtimeMonitorFromSpreadsheet();
+  await flushPendingEssayGradesToSpreadsheet();
+
+  const db = loadDatabase();
+
+  // 2. Ensure all students with answers, completed sessions, or graded essays have up-to-date scores
   const activeNisSet = new Set<string>([
     ...Object.keys(db.sesi),
     ...Object.keys(db.jawaban),
@@ -1106,7 +1427,7 @@ export async function syncAllWithGoogleSpreadsheet(): Promise<SpreadsheetSyncRes
     ).length;
     totalAnswerItems += ansCount;
 
-    if (ansCount > 0 || db.sesi[nis]?.status === 'SELESAI') {
+    if (ansCount > 0 || db.sesi[nis]?.status === 'SELESAI' || db.nilai[nis]?.status_uraian === 'SUDAH') {
       const prevEssay = db.nilai[nis]?.skor_uraian_per_soal;
       const calc = calculateStudentScoreServerSide(db, nis, prevEssay);
       if (db.nilai[nis]?.status_uraian === 'SUDAH') {
@@ -1123,65 +1444,70 @@ export async function syncAllWithGoogleSpreadsheet(): Promise<SpreadsheetSyncRes
   const violationsList = db.log_pelanggaran;
 
   try {
-    // 2. Call unified batch sync endpoint on Google Apps Script
-    const batchRes = await callGasWebApp('syncAllToSpreadsheet', {
-      siswa_count: db.siswa.length,
-      sesi: sessionsList,
-      jawaban: db.jawaban,
-      log_pelanggaran: violationsList,
-      nilai: scoresList,
-    });
+    // 3. Multi-device safe upsert: NEVER call destructive clearContents syncAllToSpreadsheet
+    //    because 6 teachers on 6 devices grade concurrently. Upsert each graded/scored student
+    //    atomically in controlled chunks so LockService handles all writes safely.
+    const gradedScores = scoresList.filter((n) => n.status_uraian === 'SUDAH');
+    const ungradedScores = scoresList.filter((n) => n.status_uraian !== 'SUDAH');
+    const orderedScores = [...gradedScores, ...ungradedScores];
 
-    if (batchRes && batchRes.ok) {
-      if (batchRes.remote) {
-        mergeRemoteMonitorData(db, batchRes.remote);
-        saveDatabase(db, true);
-      }
-    }
-
-    // 3. Also send compatible individual endpoints (saveAnswerBatch & submitExam)
-    // so existing deployed Code.gs scripts immediately receive all answers and scores
-    const syncPromises: Promise<any>[] = [];
-
-    Object.entries(db.jawaban).forEach(([nis, ansMap]) => {
-      const payloadMap: Record<string, string> = {};
-      Object.values(ansMap).forEach((rec) => {
-        if (rec.jawaban && String(rec.jawaban).trim() !== '') {
-          payloadMap[String(rec.no_soal)] = rec.jawaban;
-        }
-      });
-      if (Object.keys(payloadMap).length > 0) {
-        syncPromises.push(
-          callGasWebApp('saveAnswerBatch', {
-            nis,
-            answers: payloadMap,
-          })
-        );
-      }
-    });
-
-    scoresList.forEach((nilaiRec) => {
-      syncPromises.push(
-        callGasWebApp('submitExam', {
-          nis: nilaiRec.nis,
-          nilai: nilaiRec,
+    let syncedScoresOk = 0;
+    const CHUNK_SIZE = 4;
+    for (let i = 0; i < orderedScores.length; i += CHUNK_SIZE) {
+      const chunk = orderedScores.slice(i, i + CHUNK_SIZE);
+      const results = await Promise.allSettled(
+        chunk.map(async (nilaiRec) => {
+          if (nilaiRec.status_uraian === 'SUDAH') {
+            const r = await saveEssayGradeToSpreadsheet(nilaiRec, {
+              gradedBy: nilaiRec.dinilai_oleh || 'GURU',
+              studentStatus: db.sesi[nilaiRec.nis]?.status,
+            });
+            return r.ok;
+          }
+          const payload: Record<string, unknown> = { nilai: nilaiRec };
+          if (db.sesi[nilaiRec.nis]?.status === 'SELESAI') {
+            payload.nis = nilaiRec.nis;
+          }
+          const r = await callGasWebApp('submitExam', payload);
+          return Boolean(r && r.ok);
         })
       );
-    });
-
-    if (syncPromises.length > 0) {
-      await Promise.allSettled(syncPromises.slice(0, 25));
+      results.forEach((res) => {
+        if (res.status === 'fulfilled' && res.value) syncedScoresOk++;
+      });
     }
 
-    const connected = Boolean(batchRes && batchRes.ok);
+    // Upsert local answers safely (non-destructive per-row upsert)
+    const answerEntries = Object.entries(db.jawaban).filter(([, ansMap]) =>
+      Object.values(ansMap).some((rec) => rec.jawaban && String(rec.jawaban).trim() !== '')
+    );
+    for (let i = 0; i < answerEntries.length; i += CHUNK_SIZE) {
+      const chunk = answerEntries.slice(i, i + CHUNK_SIZE);
+      await Promise.allSettled(
+        chunk.map(([nis, ansMap]) => {
+          const payloadMap: Record<string, string> = {};
+          Object.values(ansMap).forEach((rec) => {
+            if (rec.jawaban && String(rec.jawaban).trim() !== '') {
+              payloadMap[String(rec.no_soal)] = rec.jawaban;
+            }
+          });
+          return callGasWebApp('saveAnswerBatch', {
+            nis,
+            kelas: db.siswa.find((s) => s.nis === nis)?.kelas || '',
+            answers: payloadMap,
+          });
+        })
+      );
+    }
+
     return {
-      ok: connected || syncPromises.length >= 0,
+      ok: orderedScores.length === 0 || syncedScoresOk > 0,
       syncedAt: nowTime,
       sessionsCount: sessionsList.length,
       answersCount: totalAnswerItems,
       violationsCount: violationsList.length,
       scoresCount: scoresList.length,
-      message: `Tersinkron ke Google Spreadsheet pada ${nowTime} (${sessionsList.length} Sesi · ${totalAnswerItems} Jawaban · ${violationsList.length} Pelanggaran · ${scoresList.length} Nilai).`,
+      message: `Tersinkron aman (multi-perangkat) ke Google Spreadsheet pada ${nowTime} (${syncedScoresOk}/${scoresList.length} Nilai · ${gradedScores.length} Uraian Dinilai · ${sessionsList.length} Sesi).`,
     };
   } catch {
     return {

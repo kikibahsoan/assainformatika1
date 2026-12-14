@@ -850,7 +850,7 @@ export const StudentExamView: React.FC<StudentExamViewProps> = ({
                     : 'Menunggu Penilaian Guru'}
                 </span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center mt-3">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-center mt-3">
                 <div className="p-2 bg-white rounded-lg border border-blue-100">
                   <span className="text-[11px] text-slate-500 block">PG (Maks 10)</span>
                   <span className="font-mono font-bold text-slate-900 tabular-nums">
@@ -873,6 +873,12 @@ export const StudentExamView: React.FC<StudentExamViewProps> = ({
                   <span className="text-[11px] text-slate-500 block">Isian (Maks 20)</span>
                   <span className="font-mono font-bold text-slate-900 tabular-nums">
                     {submittedResult.skor_isian}
+                  </span>
+                </div>
+                <div className="p-2 bg-white rounded-lg border border-blue-100">
+                  <span className="text-[11px] text-slate-500 block">Uraian (Maks 35)</span>
+                  <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                    {submittedResult.skor_uraian}
                   </span>
                 </div>
                 <div className="p-2 bg-white rounded-lg border border-blue-100">

@@ -177,6 +177,8 @@ function doPost(e) {
       result = handleLogViolation(body);
     } else if (action === "submitExam") {
       result = handleSubmitExam(body);
+    } else if (action === "saveEssayGrade") {
+      result = handleSaveEssayGrade(body);
     } else if (action === "resetStudentExam") {
       result = handleResetStudentExam(body);
     } else if (action === "resetAllExams") {
@@ -399,33 +401,59 @@ function handleLogViolation(body) {
 
 function handleSubmitExam(body) {
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) return { ok: false, retry: true };
+  if (!lock.tryLock(8000)) return { ok: false, retry: true };
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var nilaiHeaders = ["NIS", "nama", "kelas", "skor_pg", "skor_pgk", "skor_menjodohkan", "skor_isian", "skor_uraian", "nilai_akhir", "status_uraian"];
+    var nilaiHeaders = ["NIS", "nama", "kelas", "skor_pg", "skor_pgk", "skor_menjodohkan", "skor_isian", "skor_uraian", "nilai_akhir", "status_uraian", "rincian_uraian", "dinilai_oleh", "waktu_dinilai"];
     var sheet = getOrCreateSheet(ss, "Nilai", nilaiHeaders);
     if (sheet && body.nilai) {
       var n = body.nilai;
       var nis = String(n.nis || body.nis || "").trim();
+      var incomingStatus = String(n.status_uraian || "BELUM").toUpperCase();
+      var rincianJson = n.skor_uraian_per_soal ? JSON.stringify(n.skor_uraian_per_soal) : "";
+      var dinilaiOleh = String(n.dinilai_oleh || "");
+      var waktuDinilai = String(n.waktu_dinilai || "");
+
+      var nData = sheet.getDataRange().getValues();
+      var foundRow = -1;
+      var existingRow = null;
+      for (var i = 1; i < nData.length; i++) {
+        if (String(nData[i][0]).trim() === nis) {
+          foundRow = i + 1;
+          existingRow = nData[i];
+          break;
+        }
+      }
+
+      // Protect already-graded essay scores from being overwritten by an ungraded BELUM sync
+      var existingStatus = existingRow ? String(existingRow[9] || "").toUpperCase() : "";
+      var finalSkorUraian = Number(n.skor_uraian || 0);
+      var finalNilaiAkhir = Number(n.nilai_akhir || 0);
+      var finalStatus = incomingStatus;
+      var finalRincian = rincianJson;
+      var finalDinilaiOleh = dinilaiOleh;
+      var finalWaktuDinilai = waktuDinilai;
+
+      if (existingStatus === "SUDAH" && incomingStatus !== "SUDAH") {
+        finalSkorUraian = Number(existingRow[7] || 0);
+        finalNilaiAkhir = Number(existingRow[8] || finalNilaiAkhir);
+        finalStatus = "SUDAH";
+        finalRincian = String(existingRow[10] || rincianJson);
+        finalDinilaiOleh = String(existingRow[11] || dinilaiOleh);
+        finalWaktuDinilai = String(existingRow[12] || waktuDinilai);
+      }
+
       var row = [
         nis, String(n.nama || ""), String(n.kelas || ""),
         Number(n.skor_pg || 0), Number(n.skor_pgk || 0),
         Number(n.skor_menjodohkan || 0), Number(n.skor_isian || 0),
-        Number(n.skor_uraian || 0), Number(n.nilai_akhir || 0),
-        String(n.status_uraian || "BELUM")
+        finalSkorUraian, finalNilaiAkhir, finalStatus,
+        finalRincian, finalDinilaiOleh, finalWaktuDinilai
       ];
-      var nData = sheet.getDataRange().getValues();
-      var foundRow = -1;
-      for (var i = 1; i < nData.length; i++) {
-        if (String(nData[i][0]).trim() === nis) {
-          foundRow = i + 1;
-          break;
-        }
-      }
       if (foundRow > 1) {
-        sheet.getRange(foundRow, 1, 1, 10).setValues([row]);
+        sheet.getRange(foundRow, 1, 1, 13).setValues([row]);
       } else {
-        sheet.getRange(sheet.getLastRow() + 1, 1, 1, 10).setValues([row]);
+        sheet.getRange(sheet.getLastRow() + 1, 1, 1, 13).setValues([row]);
       }
     }
     var sesiHeaders = ["NIS", "ruang", "token_sesi", "waktu_mulai", "batas_waktu", "tambahan_menit", "status", "jumlah_pelanggaran", "soal_terakhir", "waktu_aktif_terakhir"];
@@ -440,7 +468,70 @@ function handleSubmitExam(body) {
         }
       }
     }
-    return { ok: true };
+    return { ok: true, serverTime: new Date().toISOString() };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleSaveEssayGrade(body) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(8000)) return { ok: false, retry: true, error: "Lock sibuk, coba ulang otomatis." };
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var nilaiHeaders = ["NIS", "nama", "kelas", "skor_pg", "skor_pgk", "skor_menjodohkan", "skor_isian", "skor_uraian", "nilai_akhir", "status_uraian", "rincian_uraian", "dinilai_oleh", "waktu_dinilai"];
+    var sheet = getOrCreateSheet(ss, "Nilai", nilaiHeaders);
+    if (!sheet || !body.nilai) {
+      return { ok: false, error: "Data nilai uraian tidak valid." };
+    }
+
+    // Ensure header row includes columns 11-13
+    if (sheet.getLastColumn() < 13) {
+      sheet.getRange(1, 1, 1, nilaiHeaders.length).setValues([nilaiHeaders]).setFontWeight("bold");
+    }
+
+    var n = body.nilai;
+    var nis = String(n.nis || body.nis || "").trim();
+    if (!nis) return { ok: false, error: "NIS kosong." };
+
+    var nowIso = new Date().toISOString();
+    var row = [
+      nis,
+      String(n.nama || ""),
+      String(n.kelas || ""),
+      Number(n.skor_pg || 0),
+      Number(n.skor_pgk || 0),
+      Number(n.skor_menjodohkan || 0),
+      Number(n.skor_isian || 0),
+      Number(n.skor_uraian || 0),
+      Number(n.nilai_akhir || 0),
+      "SUDAH",
+      n.skor_uraian_per_soal ? JSON.stringify(n.skor_uraian_per_soal) : "",
+      String(body.graded_by || n.dinilai_oleh || "GURU"),
+      String(n.waktu_dinilai || nowIso)
+    ];
+
+    var nData = sheet.getDataRange().getValues();
+    var foundRow = -1;
+    for (var i = 1; i < nData.length; i++) {
+      if (String(nData[i][0]).trim() === nis) {
+        foundRow = i + 1;
+        break;
+      }
+    }
+    if (foundRow > 1) {
+      sheet.getRange(foundRow, 1, 1, 13).setValues([row]);
+    } else {
+      sheet.getRange(sheet.getLastRow() + 1, 1, 1, 13).setValues([row]);
+    }
+
+    return {
+      ok: true,
+      savedEssayGrade: true,
+      nis: nis,
+      nilai_akhir: Number(n.nilai_akhir || 0),
+      serverTime: nowIso
+    };
   } finally {
     lock.releaseLock();
   }
@@ -563,17 +654,35 @@ function handleSyncAllToSpreadsheet(body) {
       jwbSheet.getRange(1, 1, jwbRows.length, 4).setValues(jwbRows);
     }
 
-    // 3. Sinkron Sheet Nilai
-    var nilaiHeaders = ["NIS", "nama", "kelas", "skor_pg", "skor_pgk", "skor_menjodohkan", "skor_isian", "skor_uraian", "nilai_akhir", "status_uraian"];
+    // 3. Sinkron Sheet Nilai (MERGE/UPSERT aman untuk 6 guru di beberapa device - tidak menghapus nilai guru lain)
+    var nilaiHeaders = ["NIS", "nama", "kelas", "skor_pg", "skor_pgk", "skor_menjodohkan", "skor_isian", "skor_uraian", "nilai_akhir", "status_uraian", "rincian_uraian", "dinilai_oleh", "waktu_dinilai"];
     var nilaiSheet = getOrCreateSheet(ss, "Nilai", nilaiHeaders);
     if (body.nilai && nilaiSheet) {
-      var nilaiKeys = Object.keys(body.nilai);
-      nilaiSheet.clearContents();
-      var nilaiRows = [nilaiHeaders];
-      for (var m = 0; m < nilaiKeys.length; m++) {
-        var n = body.nilai[nilaiKeys[m]];
-        nilaiRows.push([
-          String(n.nis || nilaiKeys[m]),
+      if (nilaiSheet.getLastColumn() < 13) {
+        nilaiSheet.getRange(1, 1, 1, nilaiHeaders.length).setValues([nilaiHeaders]).setFontWeight("bold");
+      }
+      var existingNilaiData = nilaiSheet.getDataRange().getValues();
+      var existingMap = {};
+      for (var en = 1; en < existingNilaiData.length; en++) {
+        var eNis = String(existingNilaiData[en][0] || "").trim();
+        if (eNis) {
+          existingMap[eNis] = { rowIdx: en + 1, row: existingNilaiData[en] };
+        }
+      }
+      var incomingList = Array.isArray(body.nilai) ? body.nilai : Object.keys(body.nilai).map(function(k) { return body.nilai[k]; });
+      var rowsToAppend = [];
+      for (var m = 0; m < incomingList.length; m++) {
+        var n = incomingList[m];
+        if (!n) continue;
+        var nNis = String(n.nis || "").trim();
+        if (!nNis) continue;
+        var inStatus = String(n.status_uraian || "BELUM").toUpperCase();
+        var ex = existingMap[nNis];
+        if (ex && String(ex.row[9] || "").toUpperCase() === "SUDAH" && inStatus !== "SUDAH") {
+          continue;
+        }
+        var newRow = [
+          nNis,
           String(n.nama || ""),
           String(n.kelas || ""),
           Number(n.skor_pg || 0),
@@ -582,10 +691,20 @@ function handleSyncAllToSpreadsheet(body) {
           Number(n.skor_isian || 0),
           Number(n.skor_uraian || 0),
           Number(n.nilai_akhir || 0),
-          String(n.status_uraian || "BELUM")
-        ]);
+          inStatus,
+          n.skor_uraian_per_soal ? JSON.stringify(n.skor_uraian_per_soal) : String(ex && ex.row[10] ? ex.row[10] : ""),
+          String(n.dinilai_oleh || (ex && ex.row[11] ? ex.row[11] : "")),
+          String(n.waktu_dinilai || (ex && ex.row[12] ? ex.row[12] : ""))
+        ];
+        if (ex) {
+          nilaiSheet.getRange(ex.rowIdx, 1, 1, 13).setValues([newRow]);
+        } else {
+          rowsToAppend.push(newRow);
+        }
       }
-      nilaiSheet.getRange(1, 1, nilaiRows.length, nilaiHeaders.length).setValues(nilaiRows);
+      if (rowsToAppend.length > 0) {
+        nilaiSheet.getRange(nilaiSheet.getLastRow() + 1, 1, rowsToAppend.length, 13).setValues(rowsToAppend);
+      }
     }
 
     return { ok: true, syncedAt: new Date().toISOString() };
@@ -668,6 +787,33 @@ function handleGetRealtimeMonitorData() {
           String(lr[2] || "PINDAH_TAB"),
           String(lr[3] || "")
         ]);
+      }
+    }
+  }
+
+  // 4. Ambil Nilai (agar seluruh 6 guru di berbagai device melihat hasil koreksi uraian realtime)
+  var nilaiSheet = ss.getSheetByName("Nilai");
+  if (nilaiSheet && nilaiSheet.getLastRow() > 1) {
+    var nData = nilaiSheet.getDataRange().getValues();
+    for (var ni = 1; ni < nData.length; ni++) {
+      var nr = nData[ni];
+      var nNis = String(nr[0] || "").trim();
+      if (nNis) {
+        result.nilai.push({
+          nis: nNis,
+          nama: String(nr[1] || ""),
+          kelas: String(nr[2] || ""),
+          skor_pg: Number(nr[3] || 0),
+          skor_pgk: Number(nr[4] || 0),
+          skor_menjodohkan: Number(nr[5] || 0),
+          skor_isian: Number(nr[6] || 0),
+          skor_uraian: Number(nr[7] || 0),
+          nilai_akhir: Number(nr[8] || 0),
+          status_uraian: String(nr[9] || "BELUM"),
+          rincian_uraian: String(nr[10] || ""),
+          dinilai_oleh: String(nr[11] || ""),
+          waktu_dinilai: String(nr[12] || "")
+        });
       }
     }
   }
